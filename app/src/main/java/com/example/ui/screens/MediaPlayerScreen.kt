@@ -6,13 +6,10 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Rect
 import android.media.AudioManager
-import android.media.MediaPlayer
 import android.net.Uri
-import android.os.Build
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -83,6 +80,18 @@ import androidx.core.graphics.toRect
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import com.example.data.download.DownloadTaskInfo
 import com.example.data.download.StreamDownloadManager
 import com.example.data.model.Movie
@@ -109,6 +118,7 @@ import com.example.ui.components.PlayerSubtitlesSheet
 import com.example.ui.pip.PipSupport
 import com.example.ui.pip.PlayerPipController
 import com.example.ui.pip.rememberIsInPictureInPictureMode
+import com.example.util.UrlValidator
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.async
@@ -121,6 +131,7 @@ private data class PlayerQueueEntry(
   val episode: Int = 0,
 )
 
+@OptIn(UnstableApi::class)
 @Composable
 fun MediaPlayerScreen(
   movieId: String,
@@ -138,6 +149,10 @@ fun MediaPlayerScreen(
   onSwitchMovie: (String) -> Unit,
   onToggleWatchlist: (Movie) -> Unit,
   onNotify: (String) -> Unit,
+  onSetSubtitleOffsetMs: (Long) -> Unit = {},
+  onSetSubtitleFontScale: (Float) -> Unit = {},
+  onSetSubtitleTextColorArgb: (Long) -> Unit = {},
+  onSetSubtitleBgOpacity: (Float) -> Unit = {},
 ) {
   val context = LocalContext.current
   val view = LocalView.current
@@ -217,8 +232,8 @@ fun MediaPlayerScreen(
   var gestureHudType by remember { mutableStateOf<PlayerHudGestureType?>(null) }
   var gestureHudFraction by remember { mutableFloatStateOf(0f) }
 
-  // MediaPlayer runtime state
-  var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+  // Media3 ExoPlayer runtime state
+  var exoPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
   var isPlaying by remember { mutableStateOf(false) }
   var isBuffering by remember { mutableStateOf(true) }
   var bufferedFraction by remember { mutableFloatStateOf(0f) }
@@ -244,7 +259,6 @@ fun MediaPlayerScreen(
   var videoWidth by remember { mutableIntStateOf(16) }
   var videoHeight by remember { mutableIntStateOf(9) }
   var seekFeedbackText by remember { mutableStateOf<String?>(null) }
-  var surfaceHolderRef by remember { mutableStateOf<SurfaceHolder?>(null) }
   var upNextDismissed by remember(selectedSeason, selectedEpisode, activeMovieId) {
     mutableStateOf(false)
   }
@@ -298,7 +312,7 @@ fun MediaPlayerScreen(
         )
       }
       val outVol = if (isMuted) 0f else clamped
-      mediaPlayer?.setVolume(outVol, outVol)
+      exoPlayer?.volume = outVol
     }
   }
 
@@ -309,7 +323,7 @@ fun MediaPlayerScreen(
     } else {
       if (volume > 0.05f) lastNonZeroVolume = volume
       isMuted = true
-      runCatching { mediaPlayer?.setVolume(0f, 0f) }
+      exoPlayer?.volume = 0f
     }
   }
 
@@ -358,10 +372,10 @@ fun MediaPlayerScreen(
         }
       }
       runCatching {
-        mediaPlayer?.stop()
-        mediaPlayer?.release()
+        exoPlayer?.stop()
+        exoPlayer?.release()
       }
-      mediaPlayer = null
+      exoPlayer = null
     }
   }
 
@@ -389,11 +403,12 @@ fun MediaPlayerScreen(
     val resolvedStreams = streamsDef.await()
     val resolvedSubs = subsDef.await()
     streams = resolvedStreams
-    val playable = resolvedStreams.filter { it.isPlayableDirect }
+    val playableDirect = resolvedStreams.filter { it.isPlayableDirect }
+    val candidates = playableDirect.ifEmpty { resolvedStreams }
     val preferred =
-      playable.firstOrNull { it.qualityValue == appSettings.preferredQuality }
-        ?: playable.minByOrNull { abs(it.qualityValue - appSettings.preferredQuality) }
-        ?: playable.firstOrNull()
+      candidates.firstOrNull { it.qualityValue == appSettings.preferredQuality }
+        ?: candidates.minByOrNull { abs(it.qualityValue - appSettings.preferredQuality) }
+        ?: candidates.firstOrNull()
     activeStream = preferred
     loadSubtitlesForEpisode(resolvedSubs)
     isLoadingMedia = false
@@ -592,10 +607,10 @@ fun MediaPlayerScreen(
           )
     }
     runCatching {
-      mediaPlayer?.stop()
-      mediaPlayer?.release()
+      exoPlayer?.stop()
+      exoPlayer?.release()
     }
-    mediaPlayer = null
+    exoPlayer = null
     isPlaying = false
     isBuffering = true
     isLoadingMedia = true
@@ -664,32 +679,27 @@ fun MediaPlayerScreen(
           targetEpisode = prevEntry.episode,
         )
       } else {
-        runCatching {
-          mediaPlayer?.seekTo(0)
-          currentPositionMs = 0L
-        }
+        exoPlayer?.seekTo(0L)
+        currentPositionMs = 0L
       }
     }
   }
 
   fun seekTo(targetMs: Long) {
     val clamped = targetMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
-    runCatching {
-      mediaPlayer?.seekTo(clamped.toInt())
-      currentPositionMs = clamped
-    }
+    exoPlayer?.seekTo(clamped)
+    currentPositionMs = clamped
   }
 
-  // Prepare MediaPlayer when URL or SurfaceHolder changes
-  LaunchedEffect(playbackUrl, surfaceHolderRef) {
-    val holder = surfaceHolderRef ?: return@LaunchedEffect
+  // Prepare Media3 ExoPlayer when playback URL or headers change
+  LaunchedEffect(playbackUrl, playbackHeaders) {
     val url = playbackUrl
     if (url == null) {
       runCatching {
-        mediaPlayer?.stop()
-        mediaPlayer?.release()
+        exoPlayer?.stop()
+        exoPlayer?.release()
       }
-      mediaPlayer = null
+      exoPlayer = null
       isPlaying = false
       isBuffering = false
       return@LaunchedEffect
@@ -699,108 +709,101 @@ fun MediaPlayerScreen(
       pendingSeekMs = currentPositionMs
     }
     runCatching {
-      mediaPlayer?.stop()
-      mediaPlayer?.release()
+      exoPlayer?.stop()
+      exoPlayer?.release()
     }
-    mediaPlayer = null
+    exoPlayer = null
     isBuffering = true
     bufferedFraction = 0f
     playerError = null
 
-    val mp = MediaPlayer()
-    mediaPlayer = mp
-    try {
-      val uri = Uri.parse(url)
-      if (playbackHeaders.isNotEmpty()) mp.setDataSource(context, uri, playbackHeaders)
-      else mp.setDataSource(context, uri)
-      mp.setDisplay(holder)
-      mp.setScreenOnWhilePlaying(true)
-      val outVol = if (isMuted) 0f else volume
-      mp.setVolume(outVol, outVol)
-      mp.setOnBufferingUpdateListener { _, percent ->
-        bufferedFraction = (percent / 100f).coerceIn(0f, 1f)
+    val httpFactory =
+      DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).apply {
+        if (playbackHeaders.isNotEmpty()) setDefaultRequestProperties(playbackHeaders)
       }
-      mp.setOnVideoSizeChangedListener { _, w, h ->
-        if (w > 0 && h > 0) {
-          videoWidth = w
-          videoHeight = h
-        }
-      }
-      mp.setOnPreparedListener { prepared ->
-        isBuffering = false
-        durationMs = prepared.duration.toLong().coerceAtLeast(0L)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && playbackSpeed != 1.0f) {
-          runCatching {
-            prepared.playbackParams = prepared.playbackParams.setSpeed(playbackSpeed)
+    val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+    val player =
+      ExoPlayer.Builder(context)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+        .build()
+
+    player.volume = if (isMuted) 0f else volume
+    player.playbackParameters = PlaybackParameters(playbackSpeed)
+    player.addListener(
+      object : Player.Listener {
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+          if (videoSize.width > 0 && videoSize.height > 0) {
+            videoWidth = videoSize.width
+            videoHeight = videoSize.height
           }
         }
-        if (pendingSeekMs > 0L) {
-          runCatching { prepared.seekTo(pendingSeekMs.toInt()) }
-          pendingSeekMs = 0L
+
+        override fun onIsPlayingChanged(playing: Boolean) {
+          isPlaying = playing
+          if (playing) isBuffering = false
         }
-        prepared.start()
-        isPlaying = true
-      }
-      mp.setOnCompletionListener {
-        isPlaying = false
-        val completedDuration =
-          durationMs.coerceAtLeast(runCatching { mp.duration.toLong() }.getOrDefault(0L)).coerceAtLeast(15_000L)
-        durationMs = completedDuration
-        currentPositionMs = completedDuration
-        persistWatchProgress(completedDuration, completedDuration)
-        val canAutoAdvance =
-          appSettings.autoPlayNextEpisode &&
-            (seasons.isNotEmpty() || (localPlayUri.isNullOrBlank() && upNextQueue.isNotEmpty()))
-        if (canAutoAdvance) goToNextEpisode()
-        else controlsVisible = true
-      }
-      mp.setOnInfoListener { _, what, _ ->
-        when (what) {
-          MediaPlayer.MEDIA_INFO_BUFFERING_START -> isBuffering = true
-          MediaPlayer.MEDIA_INFO_BUFFERING_END,
-          MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> isBuffering = false
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+          when (playbackState) {
+            Player.STATE_BUFFERING -> isBuffering = true
+            Player.STATE_READY -> {
+              isBuffering = false
+              val dur = player.duration.coerceAtLeast(0L)
+              if (dur > 0L) durationMs = dur
+              if (pendingSeekMs > 0L) {
+                player.seekTo(pendingSeekMs)
+                currentPositionMs = pendingSeekMs
+                pendingSeekMs = 0L
+              }
+            }
+            Player.STATE_ENDED -> {
+              isPlaying = false
+              val completedDuration =
+                durationMs.coerceAtLeast(player.duration.coerceAtLeast(0L)).coerceAtLeast(15_000L)
+              durationMs = completedDuration
+              currentPositionMs = completedDuration
+              persistWatchProgress(completedDuration, completedDuration)
+              val canAutoAdvance =
+                appSettings.autoPlayNextEpisode &&
+                  (seasons.isNotEmpty() || (localPlayUri.isNullOrBlank() && upNextQueue.isNotEmpty()))
+              if (canAutoAdvance) goToNextEpisode()
+              else controlsVisible = true
+            }
+            Player.STATE_IDLE -> isBuffering = false
+          }
         }
-        false
+
+        override fun onPlayerError(error: PlaybackException) {
+          isBuffering = false
+          isPlaying = false
+          playerError = "Playback unavailable on this stream. Try switching quality."
+          controlsVisible = true
+        }
       }
-      mp.setOnErrorListener { _, _, _ ->
-        isBuffering = false
-        isPlaying = false
-        playerError = "Playback unavailable on this stream. Try switching quality."
-        controlsVisible = true
-        true
-      }
-      mp.prepareAsync()
-    } catch (_: Exception) {
-      isBuffering = false
-      isPlaying = false
-      playerError = "Stream unavailable right now."
-    }
+    )
+
+    exoPlayer = player
+    player.setMediaItem(MediaItem.fromUri(url))
+    player.playWhenReady = true
+    player.prepare()
   }
 
   LaunchedEffect(playbackSpeed) {
-    val mp = mediaPlayer ?: return@LaunchedEffect
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-      runCatching {
-        val wasPlaying = mp.isPlaying
-        mp.playbackParams = mp.playbackParams.setSpeed(playbackSpeed)
-        if (!wasPlaying && mp.isPlaying) mp.pause()
-      }
-    }
+    exoPlayer?.playbackParameters = PlaybackParameters(playbackSpeed)
   }
 
-  LaunchedEffect(mediaPlayer, isPlaying) {
+  LaunchedEffect(exoPlayer, isPlaying) {
     var tickCount = 0
     while (true) {
-      val mp = mediaPlayer
-      if (mp != null) {
-        runCatching {
-          if (mp.isPlaying) {
-            currentPositionMs = mp.currentPosition.toLong()
-            if (durationMs <= 0L) durationMs = mp.duration.toLong().coerceAtLeast(0L)
-            tickCount++
-            if (tickCount % 12 == 0 && currentPositionMs >= 2_000L) {
-              persistWatchProgress(currentPositionMs, durationMs)
-            }
+      val player = exoPlayer
+      if (player != null) {
+        bufferedFraction = (player.bufferedPercentage / 100f).coerceIn(0f, 1f)
+        if (player.isPlaying) {
+          currentPositionMs = player.currentPosition.coerceAtLeast(0L)
+          if (durationMs <= 0L) durationMs = player.duration.coerceAtLeast(0L)
+          tickCount++
+          if (tickCount % 12 == 0 && currentPositionMs >= 2_000L) {
+            persistWatchProgress(currentPositionMs, durationMs)
           }
         }
       }
@@ -822,9 +825,9 @@ fun MediaPlayerScreen(
     }
   }
 
-  val activeCue =
-    remember(subtitleCues, currentPositionMs) {
-      SrtParser.findActiveCue(subtitleCues, currentPositionMs)
+  val activeCaptionText =
+    remember(subtitleCues, currentPositionMs, appSettings.subtitleOffsetMs) {
+      SrtParser.findActiveCueText(subtitleCues, currentPositionMs, appSettings.subtitleOffsetMs)
     }
 
   val displayTitle = localTitle?.takeIf { it.isNotBlank() } ?: movie?.title ?: "Decan Theater"
@@ -856,6 +859,15 @@ fun MediaPlayerScreen(
   val canGoNext =
     seasons.isNotEmpty() || (localPlayUri.isNullOrBlank() && upNextQueue.isNotEmpty())
 
+  val streamOnlyNoDownload =
+    movie != null &&
+      localPlayUri.isNullOrBlank() &&
+      seasons.isEmpty() &&
+      streams.isNotEmpty() &&
+      streams.none { it.isPlayableDirect }
+  val canDownloadStreams =
+    movie != null && localPlayUri.isNullOrBlank() && !streamOnlyNoDownload
+
   val overlayState =
     PlayerOverlayState(
       title = displayTitle,
@@ -875,14 +887,18 @@ fun MediaPlayerScreen(
       hasPlaybackUrl = playbackUrl != null,
       canGoPrevious = canGoPrevious,
       canGoNext = canGoNext,
-      canDownload = movie != null && localPlayUri.isNullOrBlank(),
+      canDownload = canDownloadStreams,
+      streamOnlyNoDownload = streamOnlyNoDownload,
       ccActive = activeSubtitle != null,
       currentPositionMs = currentPositionMs,
       durationMs = durationMs,
       bufferedFraction = bufferedFraction,
       volume = volume,
       isMuted = isMuted,
-      activeCaptionText = activeCue?.text,
+      activeCaptionText = activeCaptionText,
+      subtitleFontScale = appSettings.subtitleFontScale,
+      subtitleTextColorArgb = appSettings.subtitleTextColorArgb,
+      subtitleBgOpacity = appSettings.subtitleBgOpacity,
       seekFeedbackText = seekFeedbackText,
       upNextSeconds = upNextSeconds,
       gestureHudType = gestureHudType,
@@ -898,23 +914,19 @@ fun MediaPlayerScreen(
     sourceRect = videoSurfaceRect,
     includeSeekActions = true,
     onPlay = {
-      mediaPlayer?.let { mp ->
-        runCatching {
-          if (!mp.isPlaying) {
-            mp.start()
-            isPlaying = true
-          }
+      exoPlayer?.let { player ->
+        if (!player.isPlaying) {
+          player.play()
+          isPlaying = true
         }
       }
     },
     onPause = {
-      mediaPlayer?.let { mp ->
-        runCatching {
-          if (mp.isPlaying) {
-            mp.pause()
-            isPlaying = false
-            persistWatchProgress(currentPositionMs, durationMs)
-          }
+      exoPlayer?.let { player ->
+        if (player.isPlaying) {
+          player.pause()
+          isPlaying = false
+          persistWatchProgress(currentPositionMs, durationMs)
         }
       }
     },
@@ -936,22 +948,6 @@ fun MediaPlayerScreen(
         },
       contentAlignment = Alignment.Center,
     ) {
-      val containerW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-      val containerH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-      val videoRatio =
-        if (videoWidth > 0 && videoHeight > 0) videoWidth.toFloat() / videoHeight.toFloat()
-        else 16f / 9f
-      val containerRatio = containerW / containerH
-
-      val surfaceModifier =
-        if (zoomFill) {
-          if (videoRatio > containerRatio) Modifier.fillMaxHeight().aspectRatio(videoRatio)
-          else Modifier.fillMaxWidth().aspectRatio(videoRatio)
-        } else {
-          if (videoRatio > containerRatio) Modifier.fillMaxWidth().aspectRatio(videoRatio)
-          else Modifier.fillMaxHeight().aspectRatio(videoRatio)
-        }
-
       Box(
         modifier = Modifier.fillMaxSize().clip(MaterialTheme.shapes.extraSmall),
         contentAlignment = Alignment.Center,
@@ -971,27 +967,26 @@ fun MediaPlayerScreen(
         }
 
         if (playbackUrl != null && playerError == null) {
+          val targetResizeMode =
+            if (zoomFill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            else AspectRatioFrameLayout.RESIZE_MODE_FIT
           AndroidView(
             factory = { ctx ->
-              SurfaceView(ctx).apply {
-                holder.addCallback(
-                  object : SurfaceHolder.Callback {
-                    override fun surfaceCreated(h: SurfaceHolder) {
-                      surfaceHolderRef = h
-                    }
-
-                    override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, hgt: Int) {
-                      surfaceHolderRef = h
-                    }
-
-                    override fun surfaceDestroyed(h: SurfaceHolder) {
-                      if (surfaceHolderRef == h) surfaceHolderRef = null
-                    }
-                  }
-                )
+              PlayerView(ctx).apply {
+                useController = false
+                keepScreenOn = true
+                resizeMode = targetResizeMode
+                setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                player = exoPlayer
               }
             },
-            modifier = surfaceModifier,
+            update = { pv ->
+              pv.resizeMode = targetResizeMode
+              if (pv.player !== exoPlayer) {
+                pv.player = exoPlayer
+              }
+            },
+            modifier = Modifier.fillMaxSize(),
           )
         }
       }
@@ -1071,9 +1066,8 @@ fun MediaPlayerScreen(
             if (playbackUrl != null) {
               OutlinedButton(
                 onClick = {
-                  runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(playbackUrl)))
-                  }
+                  UrlValidator.openExternalUrl(context, playbackUrl)
+                    .onFailure { onNotify(it.message ?: "Blocked unsafe URL") }
                 }
               ) { Text("Open External") }
             }
@@ -1082,17 +1076,17 @@ fun MediaPlayerScreen(
       }
 
       if (isInPipMode) {
-        val cueText = activeCue?.text
+        val cueText = activeCaptionText
         if (!cueText.isNullOrBlank()) {
           Surface(
-            color = Color.Black.copy(alpha = 0.72f),
+            color = Color.Black.copy(alpha = appSettings.subtitleBgOpacity.coerceIn(0f, 1f)),
             shape = MaterialTheme.shapes.extraSmall,
             modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 8.dp, vertical = 6.dp),
           ) {
             Text(
               text = cueText,
               style = MaterialTheme.typography.labelSmall,
-              color = Color.White,
+              color = Color(appSettings.subtitleTextColorArgb),
               textAlign = TextAlign.Center,
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
             )
@@ -1103,18 +1097,16 @@ fun MediaPlayerScreen(
           state = overlayState,
           onBack = { if (isFullscreen) isFullscreen = false else onBack() },
           onPlayPause = {
-            val mp = mediaPlayer ?: return@PlayerControlsOverlay
-            runCatching {
-              if (mp.isPlaying) {
-                mp.pause()
-                isPlaying = false
-                if (currentPositionMs >= 2_000L) {
-                  persistWatchProgress(currentPositionMs, durationMs)
-                }
-              } else {
-                mp.start()
-                isPlaying = true
+            val player = exoPlayer ?: return@PlayerControlsOverlay
+            if (player.isPlaying) {
+              player.pause()
+              isPlaying = false
+              if (currentPositionMs >= 2_000L) {
+                persistWatchProgress(currentPositionMs, durationMs)
               }
+            } else {
+              player.play()
+              isPlaying = true
             }
           },
           onPrevious = { goToPreviousEpisode() },
@@ -1137,7 +1129,8 @@ fun MediaPlayerScreen(
           onOpenDownload = { showBatchDownloadSheet = true },
           onOpenExternal = {
             playbackUrl?.let { url ->
-              runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+              UrlValidator.openExternalUrl(context, url)
+                .onFailure { onNotify(it.message ?: "Blocked unsafe URL") }
             }
           },
           onPlayNextNow = { goToNextEpisode() },
@@ -1275,6 +1268,7 @@ fun MediaPlayerScreen(
                 item {
                   FilledTonalButton(
                     onClick = { showBatchDownloadSheet = true },
+                    enabled = !streamOnlyNoDownload,
                     shape = MaterialTheme.shapes.large,
                   ) {
                     Icon(
@@ -1283,7 +1277,13 @@ fun MediaPlayerScreen(
                       modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (seasons.isNotEmpty()) "Batch Download" else "Download")
+                    Text(
+                      when {
+                        streamOnlyNoDownload -> "Stream-Only"
+                        seasons.isNotEmpty() -> "Batch Download"
+                        else -> "Download"
+                      }
+                    )
                   }
                 }
                 item {
@@ -1468,6 +1468,7 @@ fun MediaPlayerScreen(
           episode = selectedEpisode,
           isSeries = seasons.isNotEmpty() || (selectedSeason > 0 && selectedEpisode > 0),
           allowMetered = appSettings.allowMeteredDownloads,
+          allowRoaming = appSettings.allowRoamingDownloads,
           storageLocation = appSettings.storageLocation,
           movieId = movie?.id.orEmpty(),
           posterUrl = movie?.posterUrl.orEmpty(),
@@ -1476,8 +1477,17 @@ fun MediaPlayerScreen(
           genre = movie?.genre.orEmpty(),
           releaseYear = movie?.releaseYear.orEmpty(),
         ).onSuccess { onNotify("Downloading ${sub.language} (.srt)") }
+          .onFailure { err -> onNotify(err.message ?: "Subtitle download unavailable") }
       },
       onDismiss = { showSubtitleSheet = false },
+      subtitleOffsetMs = appSettings.subtitleOffsetMs,
+      subtitleFontScale = appSettings.subtitleFontScale,
+      subtitleTextColorArgb = appSettings.subtitleTextColorArgb,
+      subtitleBgOpacity = appSettings.subtitleBgOpacity,
+      onOffsetChange = onSetSubtitleOffsetMs,
+      onFontScaleChange = onSetSubtitleFontScale,
+      onTextColorChange = onSetSubtitleTextColorArgb,
+      onBgOpacityChange = onSetSubtitleBgOpacity,
     )
   }
 
@@ -1494,6 +1504,7 @@ fun MediaPlayerScreen(
       defaultIncludeSubs = appSettings.includeSubtitlesInBatch,
       storageLocation = appSettings.storageLocation,
       notifyDownloads = appSettings.enableDownloadNotifications,
+      allowRoaming = appSettings.allowRoamingDownloads,
       onDismiss = { showBatchDownloadSheet = false },
       onNotify = onNotify,
     )

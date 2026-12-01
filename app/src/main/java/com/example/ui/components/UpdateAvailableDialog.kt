@@ -1,7 +1,5 @@
 package com.example.ui.components
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +38,7 @@ import com.example.data.remote.GitHubReleaseAsset
 import com.example.data.remote.GitHubReleaseInfo
 import com.example.data.remote.GitHubUpdateRepository
 import com.example.ui.viewmodel.UpdateUiState
+import com.example.util.UrlValidator
 import kotlin.math.roundToInt
 
 @Composable
@@ -59,6 +58,7 @@ fun UpdateAvailableDialog(
       assets = release.assets,
       isDebugBuild = BuildConfig.DEBUG,
     )
+  val hasValidChecksum = GitHubUpdateRepository.isValidSha256Hex(compatibleAsset?.sha256)
   val isDownloadedForThisRelease =
     !updateState.downloadedApkPath.isNullOrBlank() &&
       updateState.downloadedReleaseTag == release.tagName
@@ -207,6 +207,18 @@ fun UpdateAvailableDialog(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.error,
           )
+        } else if (!updateState.installStatusMessage.isNullOrBlank()) {
+          Text(
+            text = updateState.installStatusMessage,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        } else if (compatibleAsset != null && !hasValidChecksum) {
+          Text(
+            text = "Update blocked: SHA-256 verification checksum missing for ${release.tagName}.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.error,
+          )
         }
       }
     },
@@ -231,7 +243,7 @@ fun UpdateAvailableDialog(
         } else {
           Button(
             onClick = { onDownloadUpdate(compatibleAsset, release) },
-            enabled = !updateState.isDownloadingApk,
+            enabled = !updateState.isDownloadingApk && (compatibleAsset == null || hasValidChecksum),
             modifier = Modifier.fillMaxWidth().testTag("dialog_download_update_button"),
           ) {
             Icon(
@@ -242,6 +254,7 @@ fun UpdateAvailableDialog(
             Spacer(modifier = Modifier.width(6.dp))
             Text(
               if (updateState.isDownloadingApk) "Downloading…"
+              else if (compatibleAsset != null && !hasValidChecksum) "Checksum Required"
               else if (compatibleAsset != null) "Download Update"
               else "Open Release Page"
             )
@@ -259,9 +272,11 @@ fun UpdateAvailableDialog(
                 release.htmlUrl.ifBlank {
                   "https://github.com/lennymuriuki/decan-movir/releases"
                 }
-              runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
-              }.onFailure { onNotify("Could not open release notes") }
+              UrlValidator.openExternalUrl(
+                context = context,
+                rawUrl = targetUrl,
+                requireGitHubUpdateHost = true,
+              ).onFailure { onNotify(it.message ?: "Could not open release notes") }
             },
             modifier = Modifier.testTag("dialog_release_notes_button"),
           ) {

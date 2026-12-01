@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.app.DownloadManager
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -36,6 +40,7 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PermMedia
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -101,7 +106,7 @@ private enum class DownloadFilter(val label: String) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DownloadsScreen(
-  storageLocation: DownloadStorageLocation = DownloadStorageLocation.DEVICE_ROOT,
+  storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
   progressStore: PlaybackProgressStore? = null,
   previewTasks: List<DownloadTaskInfo>? = null,
   onChangeStorageLocation: (DownloadStorageLocation) -> Unit = {},
@@ -120,6 +125,40 @@ fun DownloadsScreen(
   var selectionMode by remember { mutableStateOf(false) }
   var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
   var selectedFolderKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+  var pendingStorageLoc by remember { mutableStateOf<DownloadStorageLocation?>(null) }
+  var pendingGalleryTask by remember { mutableStateOf<DownloadTaskInfo?>(null) }
+
+  val storagePermLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      val targetLoc = pendingStorageLoc
+      val targetTask = pendingGalleryTask
+      pendingStorageLoc = null
+      pendingGalleryTask = null
+      if (!granted) {
+        onNotify("Storage permission denied. Choose App Folder or allow permission in system settings.")
+        return@rememberLauncherForActivityResult
+      }
+      if (targetLoc != null) {
+        onChangeStorageLocation(targetLoc)
+        onNotify("New downloads will save to ${targetLoc.pathHint}")
+      } else if (targetTask != null) {
+        val uri = targetTask.localUri
+        if (!uri.isNullOrBlank()) {
+          scope.launch {
+            StreamDownloadManager.saveVideoToGallery(
+              context = context,
+              localUri = uri,
+              folderTitle = targetTask.folderName,
+              displayTitle = targetTask.title,
+            ).onSuccess {
+              onNotify("Saved ${targetTask.title} to Gallery/Movies/DecanMovie")
+            }.onFailure { err ->
+              onNotify(err.localizedMessage ?: "Could not save to Gallery")
+            }
+          }
+        }
+      }
+    }
 
   val watchProgressMap: Map<String, DownloadWatchProgress> =
     if (progressStore != null) {
@@ -353,8 +392,16 @@ fun DownloadsScreen(
                   FilterChip(
                     selected = storageLocation == loc,
                     onClick = {
-                      onChangeStorageLocation(loc)
-                      onNotify("New downloads will save to ${loc.pathHint}")
+                      if (
+                        StreamDownloadManager.requiresLegacyStoragePermission(loc) &&
+                          !StreamDownloadManager.hasLegacyStoragePermission(context)
+                      ) {
+                        pendingStorageLoc = loc
+                        storagePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                      } else {
+                        onChangeStorageLocation(loc)
+                        onNotify("New downloads will save to ${loc.pathHint}")
+                      }
                     },
                     label = { Text(loc.label) },
                     colors =
@@ -502,19 +549,40 @@ fun DownloadsScreen(
               onNotify("File URI unavailable for playback")
             }
           },
+          onPauseOrResume = {
+            if (task.status == DownloadManager.STATUS_PAUSED) {
+              StreamDownloadManager.resumeDownload(context, task.id)
+              onNotify("Resuming ${task.cleanDisplayTitle}")
+            } else {
+              StreamDownloadManager.pauseDownload(context, task.id)
+              onNotify("Paused ${task.cleanDisplayTitle}")
+            }
+            if (previewTasks == null) {
+              tasks = StreamDownloadManager.queryAllDownloads(context)
+            }
+          },
           onSaveToGallery = {
             val uri = task.localUri
             if (!uri.isNullOrBlank()) {
-              scope.launch {
-                StreamDownloadManager.saveVideoToGallery(
-                  context = context,
-                  localUri = uri,
-                  folderTitle = task.folderName,
-                  displayTitle = task.title,
-                ).onSuccess {
-                  onNotify("Saved ${task.title} to Gallery/Movies/DecanMovie")
-                }.onFailure { err ->
-                  onNotify(err.localizedMessage ?: "Could not save to Gallery")
+              if (
+                StreamDownloadManager.requiresLegacyStoragePermission(
+                  DownloadStorageLocation.GALLERY_MOVIES
+                ) && !StreamDownloadManager.hasLegacyStoragePermission(context)
+              ) {
+                pendingGalleryTask = task
+                storagePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+              } else {
+                scope.launch {
+                  StreamDownloadManager.saveVideoToGallery(
+                    context = context,
+                    localUri = uri,
+                    folderTitle = task.folderName,
+                    displayTitle = task.title,
+                  ).onSuccess {
+                    onNotify("Saved ${task.title} to Gallery/Movies/DecanMovie")
+                  }.onFailure { err ->
+                    onNotify(err.localizedMessage ?: "Could not save to Gallery")
+                  }
                 }
               }
             }
@@ -662,16 +730,17 @@ private fun summarizeFolderWatchProgress(
       .filter { it.second?.isInProgress == true }
       .maxByOrNull { it.second?.updatedAt ?: 0L }
 
-  if (mostRecentActive != null) {
-    val (video, prog) = mostRecentActive
-    val pct = prog!!.percentWatched
+  val activeVideo = mostRecentActive?.first
+  val activeProg = mostRecentActive?.second
+  if (activeVideo != null && activeProg != null) {
+    val pct = activeProg.percentWatched
     val prefix =
       if (finishedCount > 0) "$finishedCount/${completedVideos.size} finished • " else ""
-    val epPart = video.episodeCode?.let { "$it • " } ?: ""
+    val epPart = activeVideo.episodeCode?.let { "$it • " } ?: ""
     val pctPart = if (pct > 0) "$pct% watched" else "In progress"
     return FolderWatchSummary(
       label = "${prefix}Continue Watching • $epPart$pctPart",
-      progressFraction = prog.fraction.coerceIn(0.02f, 1f),
+      progressFraction = activeProg.fraction.coerceIn(0.02f, 1f),
       isFinished = false,
       hasPartialProgress = true,
     )
@@ -720,6 +789,7 @@ private fun DownloadArtworkThumbnail(
         .background(MaterialTheme.colorScheme.surfaceContainerHigh)
         .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), MaterialTheme.shapes.medium),
   ) {
+    val frame = extractedFrame
     when {
       artworkUrl.isNotBlank() -> {
         MoviePosterImage(
@@ -728,9 +798,9 @@ private fun DownloadArtworkThumbnail(
           modifier = Modifier.fillMaxSize(),
         )
       }
-      extractedFrame != null -> {
+      frame != null -> {
         Image(
-          bitmap = extractedFrame!!.asImageBitmap(),
+          bitmap = frame.asImageBitmap(),
           contentDescription = title,
           contentScale = ContentScale.Crop,
           modifier = Modifier.fillMaxSize(),
@@ -1033,6 +1103,7 @@ private fun DownloadTaskCard(
   onToggleSelect: () -> Unit,
   onLongPress: () -> Unit,
   onPlayOffline: () -> Unit,
+  onPauseOrResume: () -> Unit,
   onSaveToGallery: () -> Unit,
   onDelete: () -> Unit,
 ) {
@@ -1097,13 +1168,14 @@ private fun DownloadTaskCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            if (!task.episodeCode.isNullOrBlank()) {
+            val episodeCode = task.episodeCode
+            if (!episodeCode.isNullOrBlank()) {
               Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
                 shape = MaterialTheme.shapes.extraSmall,
               ) {
                 Text(
-                  text = task.episodeCode!!,
+                  text = episodeCode,
                   style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                   color = MaterialTheme.colorScheme.onPrimaryContainer,
                   modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -1217,7 +1289,21 @@ private fun DownloadTaskCard(
 
         if (!selectionMode) {
           Row(verticalAlignment = Alignment.CenterVertically) {
-            if (task.isCompleted && task.isVideo && !task.localUri.isNullOrBlank()) {
+            if (task.isWorkManaged && task.isActive) {
+              val isPaused = task.status == DownloadManager.STATUS_PAUSED
+              IconButton(
+                onClick = onPauseOrResume,
+                modifier =
+                  Modifier.minimumInteractiveComponentSize()
+                    .testTag("pause_resume_download_${task.id}"),
+              ) {
+                Icon(
+                  imageVector = if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                  contentDescription = if (isPaused) "Resume download" else "Pause download",
+                  tint = MaterialTheme.colorScheme.primary,
+                )
+              }
+            } else if (task.isCompleted && task.isVideo && !task.localUri.isNullOrBlank()) {
               IconButton(
                 onClick = onSaveToGallery,
                 modifier =

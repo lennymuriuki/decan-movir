@@ -11,11 +11,23 @@ plugins {
   alias(libs.plugins.jetbrains.compose)
 }
 
-val desktopVersion: String =
+val rawDesktopVersion: String =
   (providers.gradleProperty("appVersionName").orNull
       ?: System.getenv("APP_VERSION_NAME")
       ?: "1.1.0")
+    .removePrefix("win-v")
     .removePrefix("v")
+
+val sanitizedPackageVersion: String = run {
+  val core = rawDesktopVersion.substringBefore("-").substringBefore("+")
+  val parts =
+    core.split(".")
+      .mapNotNull { it.filter(Char::isDigit).toIntOrNull() }
+  val major = parts.getOrElse(0) { 1 }.coerceAtLeast(1)
+  val minor = parts.getOrElse(1) { 0 }.coerceAtLeast(0)
+  val build = parts.getOrElse(2) { 0 }.coerceAtLeast(0)
+  "$major.$minor.$build"
+}
 
 val osName = System.getProperty("os.name").lowercase()
 val requestedOs = providers.gradleProperty("targetOs").orNull?.lowercase()
@@ -47,7 +59,11 @@ kotlin {
 dependencies {
   when (effectiveOs) {
     "windows" -> implementation(compose.desktop.windows_x64)
-    "macos" -> implementation(compose.desktop.macos_x64)
+    "macos" ->
+      implementation(
+        if (jfxClassifier == "mac-aarch64") compose.desktop.macos_arm64
+        else compose.desktop.macos_x64
+      )
     else -> implementation(compose.desktop.currentOs)
   }
 
@@ -62,6 +78,7 @@ dependencies {
   implementation(libs.converter.moshi)
   implementation(libs.moshi.kotlin)
   implementation(libs.org.json)
+  implementation(libs.vlcj)
 
   implementation("org.openjfx:javafx-base:$javafxVersion:$jfxClassifier")
   implementation("org.openjfx:javafx-graphics:$javafxVersion:$jfxClassifier")
@@ -166,6 +183,8 @@ compose.desktop {
     jvmArgs +=
       listOf(
         "-Dfile.encoding=UTF-8",
+        "-Ddecan.app.version=$rawDesktopVersion",
+        "-Ddecan.enable.third.party.sources=${providers.gradleProperty("ENABLE_THIRD_PARTY_SOURCES").orNull ?: System.getenv("ENABLE_THIRD_PARTY_SOURCES") ?: "false"}",
         "-XX:+UseG1GC",
         "-XX:MaxRAMPercentage=25.0",
         "-XX:MinHeapFreeRatio=15",
@@ -175,7 +194,7 @@ compose.desktop {
     nativeDistributions {
       targetFormats(TargetFormat.Exe, TargetFormat.Msi)
       packageName = "Decan Movie"
-      packageVersion = desktopVersion
+      packageVersion = sanitizedPackageVersion
       description = "Decan Movie — Cinema Desktop Streaming Player for Movies, Series, Anime & Dramas"
       vendor = "Decan Movie"
       copyright = "Copyright (c) 2026 Decan Movie"
@@ -184,9 +203,13 @@ compose.desktop {
         "java.base",
         "java.desktop",
         "java.logging",
+        "java.management",
+        "java.naming",
         "java.net.http",
+        "java.prefs",
         "java.sql",
         "java.xml",
+        "jdk.crypto.ec",
         "jdk.unsupported",
       )
 

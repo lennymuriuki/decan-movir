@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -89,9 +92,10 @@ fun BatchDownloadSheet(
   catalogRepository: MovieCatalogRepository,
   allowMetered: Boolean,
   defaultIncludeSubs: Boolean,
-  storageLocation: DownloadStorageLocation = DownloadStorageLocation.DEVICE_ROOT,
+  storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
   onChangeStorageLocation: (DownloadStorageLocation) -> Unit = {},
   notifyDownloads: Boolean = true,
+  allowRoaming: Boolean = false,
   onDismiss: () -> Unit,
   onNotify: (String) -> Unit,
 ) {
@@ -99,6 +103,18 @@ fun BatchDownloadSheet(
   val scope = rememberCoroutineScope()
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var chosenStorage by remember(storageLocation) { mutableStateOf(storageLocation) }
+  var pendingPermissionLocation by remember { mutableStateOf<DownloadStorageLocation?>(null) }
+  val legacyStorageLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      val pending = pendingPermissionLocation
+      pendingPermissionLocation = null
+      if (granted && pending != null) {
+        chosenStorage = pending
+        onChangeStorageLocation(pending)
+      } else if (!granted) {
+        onNotify("Storage permission denied on Android 9 or below. Use App Folder or grant access.")
+      }
+    }
 
   var resolvedMovie by remember(movie.id, movie.subjectId) { mutableStateOf(movie) }
   var resolvedSeasons by remember(movie.id, seasons) { mutableStateOf(seasons) }
@@ -175,7 +191,12 @@ fun BatchDownloadSheet(
     }
     isScanningStreams = false
     if (resolvedMovie.subjectId.isBlank() || (resolvedSeasons.isEmpty() && resolvedStreams.none { it.isPlayableDirect })) {
-      scanError = "No downloadable files found for \"${resolvedMovie.title}\" yet."
+      scanError =
+        if (resolvedStreams.isNotEmpty()) {
+          "This title currently provides stream-only (HLS/DASH) feeds, which cannot be downloaded offline."
+        } else {
+          "No downloadable files found for \"${resolvedMovie.title}\" yet."
+        }
     }
   }
 
@@ -227,14 +248,11 @@ fun BatchDownloadSheet(
       }
 
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        val storageHintLabel =
-          if (chosenStorage == DownloadStorageLocation.DEVICE_ROOT) {
-            "Save To: Root Directory (Download/)"
-          } else {
-            "Save To Folder (${if (isSeriesFolder) "Series/${resolvedMovie.title}" else "Movies/${resolvedMovie.title}"})"
-          }
+        val folderSuffix =
+          if (chosenStorage == DownloadStorageLocation.APP_PRIVATE) chosenStorage.pathHint
+          else "${chosenStorage.pathHint}/${if (isSeriesFolder) "Series" else "Movies"}"
         Text(
-          text = storageHintLabel,
+          text = "Save To: $folderSuffix",
           style = MaterialTheme.typography.labelLarge,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -244,8 +262,16 @@ fun BatchDownloadSheet(
               selected = chosenStorage == loc,
               onClick = {
                 if (!isQueueing) {
-                  chosenStorage = loc
-                  onChangeStorageLocation(loc)
+                  if (
+                    StreamDownloadManager.requiresLegacyStoragePermission(loc) &&
+                      !StreamDownloadManager.hasLegacyStoragePermission(context)
+                  ) {
+                    pendingPermissionLocation = loc
+                    legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                  } else {
+                    chosenStorage = loc
+                    onChangeStorageLocation(loc)
+                  }
                 }
               },
               label = { Text(loc.label) },
@@ -442,13 +468,15 @@ fun BatchDownloadSheet(
                 style = MaterialTheme.typography.titleSmall,
               )
             }
-            TextButton(
-              onClick = {
-                val all = playableStreams.map { it.url }.toSet()
-                selectedStreamUrls = if (selectedStreamUrls.size == all.size) emptySet() else all
+            if (playableStreams.isNotEmpty()) {
+              TextButton(
+                onClick = {
+                  val all = playableStreams.map { it.url }.toSet()
+                  selectedStreamUrls = if (selectedStreamUrls.size == all.size) emptySet() else all
+                }
+              ) {
+                Text(if (selectedStreamUrls.size == playableStreams.size) "Clear" else "Select All")
               }
-            ) {
-              Text(if (selectedStreamUrls.size == playableStreams.size) "Clear" else "Select All")
             }
           }
 
@@ -569,6 +597,14 @@ fun BatchDownloadSheet(
 
       Button(
         onClick = {
+          if (
+            StreamDownloadManager.requiresLegacyStoragePermission(chosenStorage) &&
+              !StreamDownloadManager.hasLegacyStoragePermission(context)
+          ) {
+            pendingPermissionLocation = chosenStorage
+            legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return@Button
+          }
           if (isSeriesMode) {
             val eps = selectedEpisodes.sorted()
             if (eps.isEmpty()) return@Button
@@ -621,6 +657,7 @@ fun BatchDownloadSheet(
                           episode = ep,
                           isSeries = true,
                           allowMetered = allowMetered,
+                          allowRoaming = allowRoaming,
                           storageLocation = chosenStorage,
                           movieId = resolvedMovie.id,
                           posterUrl = resolvedMovie.posterUrl,
@@ -644,6 +681,7 @@ fun BatchDownloadSheet(
                           episode = ep,
                           isSeries = true,
                           allowMetered = allowMetered,
+                          allowRoaming = allowRoaming,
                           storageLocation = chosenStorage,
                           movieId = resolvedMovie.id,
                           posterUrl = resolvedMovie.posterUrl,
@@ -690,6 +728,7 @@ fun BatchDownloadSheet(
                 episode = 0,
                 isSeries = isSeriesFolder,
                 allowMetered = allowMetered,
+                allowRoaming = allowRoaming,
                 storageLocation = chosenStorage,
                 movieId = resolvedMovie.id,
                 posterUrl = resolvedMovie.posterUrl,
@@ -708,8 +747,12 @@ fun BatchDownloadSheet(
                 targetMovieId = resolvedMovie.id,
               )
             }
-            onNotify("Queued ${result.queuedFiles} file(s) to ${chosenStorage.pathHint}")
-            onDismiss()
+            if (result.queuedFiles == 0 && !result.errorMessage.isNullOrBlank()) {
+              onNotify(result.errorMessage)
+            } else {
+              onNotify("Queued ${result.queuedFiles} file(s) to ${chosenStorage.pathHint}")
+              onDismiss()
+            }
           }
         },
         enabled = totalToQueue > 0 && !isQueueing,

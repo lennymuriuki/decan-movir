@@ -6,12 +6,14 @@ import com.example.data.model.MovieRail
 import com.example.data.remote.moviebox.MovieBoxEngine
 import com.example.data.remote.moviebox.MovieBoxRichDetail
 import com.example.data.remote.moviebox.MovieBoxSeason
+import com.example.data.remote.moviebox.MovieBoxSourceProvider
 import com.example.data.remote.moviebox.MovieBoxStream
 import com.example.data.remote.moviebox.MovieBoxSubtitle
 import com.example.data.remote.moviebox.MovieBoxSuggestion
 import com.example.data.remote.moviebox.SubtitleCue
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -43,6 +45,8 @@ data class CatalogFeedResult(
   val allMovies: List<Movie>,
   val trendingKeywords: List<String>,
   val isOfflineFallback: Boolean,
+  val savedAtMs: Long = System.currentTimeMillis(),
+  val isStaleCache: Boolean = false,
 )
 
 class MovieCatalogRepository(
@@ -51,6 +55,7 @@ class MovieCatalogRepository(
   private val jikanTvMaze: JikanTvMazeService = JikanTvMazeService(),
   private val snapshotPrefs: SharedPreferences? = null,
   private val tmdbService: TmdbService = TmdbService(),
+  private val sourceProvider: MovieSourceProvider = MovieBoxSourceProvider(movieBox),
 ) {
   private val cache = ConcurrentHashMap<String, Movie>()
   @Volatile private var cachedHomeFeed: Pair<Long, CatalogFeedResult>? = null
@@ -63,14 +68,19 @@ class MovieCatalogRepository(
   private val downloadableVerifiedCache = ConcurrentHashMap<String, Boolean>()
 
   fun getCachedHomeSnapshot(): CatalogFeedResult? {
-    cachedHomeFeed?.second?.takeIf { !it.isOfflineFallback && it.allMovies.isNotEmpty() }?.let {
-      return it
+    cachedHomeFeed?.let { (ts, feed) ->
+      if (!feed.isOfflineFallback && feed.allMovies.isNotEmpty()) {
+        val stale = (System.currentTimeMillis() - ts) > DISK_CACHE_FRESH_TTL_MS
+        return feed.copy(savedAtMs = ts, isStaleCache = stale)
+      }
     }
     val raw = snapshotPrefs?.getString(SNAPSHOT_KEY, null) ?: return null
     return runCatching {
       val obj = JSONObject(raw)
       val savedAt = obj.optLong("savedAt", 0L)
-      if (System.currentTimeMillis() - savedAt > SNAPSHOT_MAX_AGE_MS) return null
+      val age = System.currentTimeMillis() - savedAt
+      if (age > DISK_CACHE_FRESH_TTL_MS && age > SNAPSHOT_STALE_RETAIN_MS) return null
+      val isStale = age > DISK_CACHE_FRESH_TTL_MS
       val all = parseSnapshotMovies(obj.optJSONArray("allMovies")).filter(::isValidCinemaEntry)
       if (all.isEmpty()) return null
       all.forEach { cache[it.id] = it }
@@ -99,8 +109,19 @@ class MovieCatalogRepository(
         allMovies = all,
         trendingKeywords = keywords,
         isOfflineFallback = false,
+        savedAtMs = savedAt,
+        isStaleCache = isStale,
       )
     }.getOrNull()
+  }
+
+  fun clearCachedCatalog() {
+    cachedHomeFeed = null
+    richDetailCache.clear()
+    streamCache.clear()
+    subtitleCache.clear()
+    recCache.clear()
+    snapshotPrefs?.edit()?.remove(SNAPSHOT_KEY)?.apply()
   }
 
   suspend fun loadHomeCatalog(forceRefresh: Boolean = false): CatalogFeedResult = coroutineScope {
@@ -112,32 +133,50 @@ class MovieCatalogRepository(
     }
 
     try {
-      val tokenWarmDef = async {
-        withTimeoutOrNull(4500L) { runCatching { movieBox.bootstrapToken() }.getOrNull() }
-      }
-      val mboxHomeDeferred = async {
-        withTimeoutOrNull(5500L) { runCatching { movieBox.getHome() }.getOrNull() }
-      }
-      val mboxRankingsDeferred = async {
-        withTimeoutOrNull(5500L) {
-          runCatching { movieBox.getRankings(page = 1, perPage = 30) }.getOrDefault(emptyList())
-        }.orEmpty()
-      }
-      val mboxMoviesDeferred = async {
-        withTimeoutOrNull(5500L) {
-          runCatching { movieBox.getMovies(page = 1, perPage = 24) }.getOrDefault(emptyList())
-        }.orEmpty()
-      }
-      val mboxSeriesDeferred = async {
-        withTimeoutOrNull(5500L) {
-          runCatching { movieBox.getTvSeries(page = 1, perPage = 24) }.getOrDefault(emptyList())
-        }.orEmpty()
-      }
-      val mboxAnimeDeferred = async {
-        withTimeoutOrNull(5500L) {
-          runCatching { movieBox.getAnime(page = 1, perPage = 24) }.getOrDefault(emptyList())
-        }.orEmpty()
-      }
+      val tokenWarmDef =
+        if (sourceProvider.isEnabled) {
+          async { withTimeoutOrNull(4500L) { runCatching { sourceProvider.warmup() }.getOrNull() } }
+        } else null
+      val mboxHomeDeferred =
+        if (sourceProvider.isEnabled) {
+          async { withTimeoutOrNull(5500L) { runCatching { sourceProvider.getHome() }.getOrNull() } }
+        } else null
+      val mboxRankingsDeferred =
+        if (sourceProvider.isEnabled) {
+          async {
+            withTimeoutOrNull(5500L) {
+              runCatching { sourceProvider.getRankings(page = 1, perPage = 30) }
+                .getOrDefault(emptyList())
+            }.orEmpty()
+          }
+        } else null
+      val mboxMoviesDeferred =
+        if (sourceProvider.isEnabled) {
+          async {
+            withTimeoutOrNull(5500L) {
+              runCatching { sourceProvider.getMovies(page = 1, perPage = 24) }
+                .getOrDefault(emptyList())
+            }.orEmpty()
+          }
+        } else null
+      val mboxSeriesDeferred =
+        if (sourceProvider.isEnabled) {
+          async {
+            withTimeoutOrNull(5500L) {
+              runCatching { sourceProvider.getTvSeries(page = 1, perPage = 24) }
+                .getOrDefault(emptyList())
+            }.orEmpty()
+          }
+        } else null
+      val mboxAnimeDeferred =
+        if (sourceProvider.isEnabled) {
+          async {
+            withTimeoutOrNull(5500L) {
+              runCatching { sourceProvider.getAnime(page = 1, perPage = 24) }
+                .getOrDefault(emptyList())
+            }.orEmpty()
+          }
+        } else null
       val jikanAnimeDeferred = async {
         withTimeoutOrNull(4500L) {
           runCatching {
@@ -145,11 +184,14 @@ class MovieCatalogRepository(
           }.getOrDefault(emptyList())
         }.orEmpty()
       }
-      val mboxTrendingDeferred = async {
-        withTimeoutOrNull(4000L) {
-          runCatching { movieBox.getTrendingKeywords() }.getOrDefault(emptyList())
-        }.orEmpty()
-      }
+      val mboxTrendingDeferred =
+        if (sourceProvider.isEnabled) {
+          async {
+            withTimeoutOrNull(4000L) {
+              runCatching { sourceProvider.getTrendingKeywords() }.getOrDefault(emptyList())
+            }.orEmpty()
+          }
+        } else null
       val topItunesDeferred = async {
         withTimeoutOrNull(4500L) {
           runCatching { api.getTopMovies().feed?.entry.orEmpty().mapNotNull { it.toDomain() } }
@@ -197,14 +239,14 @@ class MovieCatalogRepository(
           }
         } else null
 
-      tokenWarmDef.await()
-      val mboxHome = mboxHomeDeferred.await()
-      val mboxRankings = mboxRankingsDeferred.await().filter(::isValidCinemaEntry)
-      val mboxMovies = mboxMoviesDeferred.await().filter(::isValidCinemaEntry)
-      val mboxSeries = mboxSeriesDeferred.await().filter(::isValidCinemaEntry)
-      val mboxAnime = mboxAnimeDeferred.await().filter(::isGenuineAnime)
+      tokenWarmDef?.await()
+      val mboxHome = mboxHomeDeferred?.await()
+      val mboxRankings = mboxRankingsDeferred?.await().orEmpty().filter(::isValidCinemaEntry)
+      val mboxMovies = mboxMoviesDeferred?.await().orEmpty().filter(::isValidCinemaEntry)
+      val mboxSeries = mboxSeriesDeferred?.await().orEmpty().filter(::isValidCinemaEntry)
+      val mboxAnime = mboxAnimeDeferred?.await().orEmpty().filter(::isGenuineAnime)
       val jikanAnime = jikanAnimeDeferred.await().filter(::isGenuineAnime)
-      val trendingKeywords = mboxTrendingDeferred.await()
+      val trendingKeywords = mboxTrendingDeferred?.await().orEmpty()
       val topItunes = topItunesDeferred.await().filter(::isValidCinemaEntry)
       val sciFiItunes = sciFiItunesDeferred.await().filter(::isValidCinemaEntry)
       val tmdbTrending = tmdbTrendingDeferred?.await().orEmpty().filter(::isValidCinemaEntry)
@@ -462,22 +504,34 @@ class MovieCatalogRepository(
     val wantSeries = mediaFilterName == "ALL" || mediaFilterName == "SERIES" || mediaFilterName == "RANKINGS"
 
     val moviesDef =
-      if (wantMovies) {
+      if (wantMovies && sourceProvider.isEnabled) {
         async {
           withTimeoutOrNull(5000L) {
             runCatching {
-              movieBox.getMovies(page = page, perPage = 24, sort = mboxSort, genre = mboxGenre)
+              sourceProvider.getMovies(page = page, perPage = 24, sort = mboxSort, genre = mboxGenre)
             }.getOrDefault(emptyList())
           }.orEmpty()
         }
       } else null
 
     val seriesDef =
-      if (wantSeries) {
+      if (wantSeries && sourceProvider.isEnabled) {
         async {
           withTimeoutOrNull(5000L) {
             runCatching {
-              movieBox.getTvSeries(page = page, perPage = 20, sort = mboxSort, genre = mboxGenre)
+              sourceProvider.getTvSeries(page = page, perPage = 20, sort = mboxSort, genre = mboxGenre)
+            }.getOrDefault(emptyList())
+          }.orEmpty()
+        }
+      } else null
+
+    val tvMazeSeriesDef =
+      if (wantSeries && !sourceProvider.isEnabled) {
+        async {
+          withTimeoutOrNull(4500L) {
+            runCatching {
+              val q = if (cleanCategory.equals("All", true)) "drama" else cleanCategory
+              jikanTvMaze.searchTvShows(q, limit = 16)
             }.getOrDefault(emptyList())
           }.orEmpty()
         }
@@ -494,6 +548,18 @@ class MovieCatalogRepository(
               if (sortMode == CategorySortMode.NEWEST) AnimeSortMode.NEWEST else AnimeSortMode.TOP_RANKED
             runCatching { jikanTvMaze.browseAnime(cleanCategory, animeSort, page, limit = 16) }
               .getOrDefault(emptyList())
+          }.orEmpty()
+        }
+      } else null
+
+    val itunesCatDef =
+      if (!tmdbService.isConfigured && wantMovies) {
+        async {
+          withTimeoutOrNull(4500L) {
+            val q = if (cleanCategory.equals("All", true)) "movie" else cleanCategory
+            runCatching {
+              api.searchMovies(term = q, limit = 20).results.mapNotNull { it.toDomain() }
+            }.getOrDefault(emptyList())
           }.orEmpty()
         }
       } else null
@@ -516,6 +582,8 @@ class MovieCatalogRepository(
 
     val mboxMoviesHits = moviesDef?.await().orEmpty()
     val mboxSeriesHits = seriesDef?.await().orEmpty()
+    val tvMazeSeriesHits = tvMazeSeriesDef?.await().orEmpty()
+    val itunesCatHits = itunesCatDef?.await().orEmpty()
     val jikanHits = jikanDef?.await().orEmpty()
     val tmdbHits = tmdbDef?.await().orEmpty()
 
@@ -527,7 +595,7 @@ class MovieCatalogRepository(
     val linkedTmdb = linkPlayableMatches(tmdbHits, streamPool)
 
     val combined =
-      (enrichedMbox + linkedTmdb + linkPlayableMatches(jikanHits, streamPool))
+      (enrichedMbox + linkedTmdb + tvMazeSeriesHits + itunesCatHits + linkPlayableMatches(jikanHits, streamPool))
         .filter(::isValidCinemaEntry)
         .groupBy { normalizeTitleKey(it.title) }
         .values
@@ -548,27 +616,30 @@ class MovieCatalogRepository(
           .getOrDefault(emptyList())
       }.orEmpty()
     }
-    val mboxDef = async {
-      withTimeoutOrNull(5000L) {
-        runCatching {
-          val mboxSort =
-            when (sortMode) {
-              AnimeSortMode.NEWEST -> "LATEST"
-              AnimeSortMode.TOP_RANKED, AnimeSortMode.POPULAR, AnimeSortMode.AIRING -> "RECOMMEND"
-            }
-          val mboxGenre =
-            if (genreLabel.equals("All", ignoreCase = true)) "Animation" else genreLabel
-          movieBox.getFilteredFeed(
-            tabId = 5,
-            page = page,
-            perPage = 20,
-            sort = mboxSort,
-            genre = mboxGenre,
-            country = "Japan",
-          )
-        }.getOrDefault(emptyList())
-      }.orEmpty()
-    }
+    val mboxDef =
+      if (sourceProvider.isEnabled) {
+        async {
+          withTimeoutOrNull(5000L) {
+            runCatching {
+              val mboxSort =
+                when (sortMode) {
+                  AnimeSortMode.NEWEST -> "LATEST"
+                  AnimeSortMode.TOP_RANKED, AnimeSortMode.POPULAR, AnimeSortMode.AIRING -> "RECOMMEND"
+                }
+              val mboxGenre =
+                if (genreLabel.equals("All", ignoreCase = true)) "Animation" else genreLabel
+              sourceProvider.getFilteredFeed(
+                tabId = 5,
+                page = page,
+                perPage = 20,
+                sort = mboxSort,
+                genre = mboxGenre,
+                country = "Japan",
+              )
+            }.getOrDefault(emptyList())
+          }.orEmpty()
+        }
+      } else null
     val tmdbAnimeDef =
       if (tmdbService.isConfigured) {
         async {
@@ -582,13 +653,13 @@ class MovieCatalogRepository(
     val jikanHits = jikanDef.await().filter(::isGenuineAnime)
     val tmdbAnimeHits = tmdbAnimeDef?.await().orEmpty().filter(::isGenuineAnime)
     val mboxHits =
-      mboxDef.await().filter { m ->
+      mboxDef?.await().orEmpty().filter { m ->
         isGenuineAnime(m) &&
           (genreLabel.equals("All", ignoreCase = true) ||
             m.genre.contains(genreLabel, ignoreCase = true))
       }
 
-    // Merge Jikan/AniList & TMDb rankings with streamable MovieBox items matched by normalized title
+    // Merge Jikan/AniList & TMDb rankings with streamable items matched by normalized title
     val cachedAnimeStreams =
       cache.values.filter { it.subjectId.isNotBlank() && isGenuineAnime(it) }
     val mboxByTitle =
@@ -619,8 +690,15 @@ class MovieCatalogRepository(
     val fetched =
       when {
         isAnime -> loadAnimeCatalog(genreLabel = "All", sortMode = AnimeSortMode.TOP_RANKED, page = page)
-        isSeries -> runCatching { movieBox.getTvSeries(page = page, perPage = 24) }.getOrDefault(emptyList())
-        else -> runCatching { movieBox.getMovies(page = page, perPage = 24) }.getOrDefault(emptyList())
+        sourceProvider.isEnabled && isSeries ->
+          runCatching { sourceProvider.getTvSeries(page = page, perPage = 24) }.getOrDefault(emptyList())
+        sourceProvider.isEnabled ->
+          runCatching { sourceProvider.getMovies(page = page, perPage = 24) }.getOrDefault(emptyList())
+        isSeries && tmdbService.isConfigured ->
+          runCatching { tmdbService.getPopularTv(page = page) }.getOrDefault(emptyList())
+        tmdbService.isConfigured ->
+          runCatching { tmdbService.getPopularMovies(page = page) }.getOrDefault(emptyList())
+        else -> emptyList()
       }
     fetched.forEach { cache[it.id] = it }
     return fetched
@@ -656,6 +734,8 @@ class MovieCatalogRepository(
       return@coroutineScope updated
     }
 
+    if (!sourceProvider.isEnabled) return@coroutineScope null
+
     val cleanQueries = buildSearchVariantsForTitle(movie.title)
     val candidates = LinkedHashMap<String, Movie>()
     cachedMatch?.let { candidates[it.subjectId] = it }
@@ -663,10 +743,10 @@ class MovieCatalogRepository(
     val primaryQuery = cleanQueries.firstOrNull()
     if (primaryQuery != null) {
       val searchDef = async {
-        runCatching { movieBox.search(primaryQuery, page = 1, perPage = 12) }.getOrDefault(emptyList())
+        runCatching { sourceProvider.search(primaryQuery, page = 1, perPage = 12) }.getOrDefault(emptyList())
       }
       val suggestDef = async {
-        runCatching { movieBox.searchSuggestFull(primaryQuery).second }.getOrDefault(emptyList())
+        runCatching { sourceProvider.searchSuggestFull(primaryQuery).second }.getOrDefault(emptyList())
       }
       (searchDef.await() + suggestDef.await()).forEach { cand ->
         if (cand.subjectId.isNotBlank()) {
@@ -682,8 +762,8 @@ class MovieCatalogRepository(
       val extraJobs =
         cleanQueries.drop(1).map { q ->
           async {
-            val sDef = async { runCatching { movieBox.search(q, page = 1, perPage = 12) }.getOrDefault(emptyList()) }
-            val gDef = async { runCatching { movieBox.searchSuggestFull(q).second }.getOrDefault(emptyList()) }
+            val sDef = async { runCatching { sourceProvider.search(q, page = 1, perPage = 12) }.getOrDefault(emptyList()) }
+            val gDef = async { runCatching { sourceProvider.searchSuggestFull(q).second }.getOrDefault(emptyList()) }
             sDef.await() + gDef.await()
           }
         }
@@ -871,8 +951,8 @@ class MovieCatalogRepository(
       }
     }
     val remote =
-      if (subjectId.isNotBlank()) {
-        runCatching { movieBox.getRecommendations(subjectId) }.getOrDefault(emptyList())
+      if (subjectId.isNotBlank() && sourceProvider.isEnabled) {
+        runCatching { sourceProvider.getRecommendations(subjectId) }.getOrDefault(emptyList())
       } else {
         emptyList()
       }
@@ -919,18 +999,24 @@ class MovieCatalogRepository(
 
     try {
       val directIdDeferred =
-        if (cleanQuery.length >= 10 && cleanQuery.all(Char::isDigit)) {
+        if (sourceProvider.isEnabled && cleanQuery.length >= 10 && cleanQuery.all(Char::isDigit)) {
           async { runCatching { getMovieBoxRichDetail(cleanQuery)?.movie }.getOrNull() }
         } else null
 
-      val mboxDeferred = async {
-        runCatching { movieBox.search(cleanQuery, page = 1, perPage = 28) }
-          .getOrDefault(emptyList())
-      }
-      val suggestDeferred = async {
-        runCatching { movieBox.searchSuggestFull(cleanQuery) }
-          .getOrDefault(emptyList<MovieBoxSuggestion>() to emptyList())
-      }
+      val mboxDeferred =
+        if (sourceProvider.isEnabled) {
+          async {
+            runCatching { sourceProvider.search(cleanQuery, page = 1, perPage = 28) }
+              .getOrDefault(emptyList())
+          }
+        } else null
+      val suggestDeferred =
+        if (sourceProvider.isEnabled) {
+          async {
+            runCatching { sourceProvider.searchSuggestFull(cleanQuery) }
+              .getOrDefault(emptyList<MovieBoxSuggestion>() to emptyList())
+          }
+        } else null
       val itunesDeferred = async {
         runCatching {
             api.searchMovies(term = cleanQuery, limit = 20).results.mapNotNull { it.toDomain() }
@@ -953,8 +1039,9 @@ class MovieCatalogRepository(
         } else null
 
       val directMovie = directIdDeferred?.await()
-      val mboxHits = mboxDeferred.await()
-      val (suggestions, suggestMovies) = suggestDeferred.await()
+      val mboxHits = mboxDeferred?.await().orEmpty()
+      val (suggestions, suggestMovies) =
+        suggestDeferred?.await() ?: (emptyList<MovieBoxSuggestion>() to emptyList())
       val itunesHits = itunesDeferred.await()
       val tvHits = tvMazeDeferred.await()
       val animeHits = jikanDeferred.await()
@@ -969,7 +1056,6 @@ class MovieCatalogRepository(
             animeHits +
             itunesHits)
           .filter(::isValidCinemaEntry)
-      // Prefer entries that already have stream subjectId while merging richer TMDb metadata/artwork
       val deduped =
         rawCombined
           .distinctBy { it.id }
@@ -998,13 +1084,15 @@ class MovieCatalogRepository(
   }
 
   suspend fun searchSuggestions(query: String): List<MovieBoxSuggestion> {
+    if (!sourceProvider.isEnabled) return emptyList()
     val clean = query.trim()
     if (clean.length < 2) return emptyList()
-    return runCatching { movieBox.searchSuggest(clean) }.getOrDefault(emptyList())
+    return runCatching { sourceProvider.searchSuggest(clean) }.getOrDefault(emptyList())
   }
 
   suspend fun getTrendingKeywords(): List<String> =
-    runCatching { movieBox.getTrendingKeywords() }.getOrDefault(emptyList())
+    if (!sourceProvider.isEnabled) listOf("Dune", "Oppenheimer", "Attack on Titan", "Breaking Bad")
+    else runCatching { sourceProvider.getTrendingKeywords() }.getOrDefault(emptyList())
 
   suspend fun getMovieDetail(movieId: String): Movie? {
     val cached = cache[movieId]
@@ -1059,12 +1147,13 @@ class MovieCatalogRepository(
   }
 
   suspend fun getMovieBoxRichDetail(subjectId: String): MovieBoxRichDetail? {
+    if (!sourceProvider.isEnabled || subjectId.isBlank()) return null
     val hit = richDetailCache[subjectId]
     if (hit != null && (System.currentTimeMillis() - hit.first) < DETAIL_CACHE_TTL_MS) {
       return hit.second
     }
     return runCatching {
-      movieBox.getDetails(subjectId).also { detail ->
+      sourceProvider.getDetails(subjectId)?.also { detail ->
         val existing = cache[detail.movie.id]
         cache[detail.movie.id] =
           if (existing != null) mergeWithRichDetail(existing, detail.movie) else detail.movie
@@ -1074,8 +1163,9 @@ class MovieCatalogRepository(
   }
 
   suspend fun getSeriesSeasons(subjectId: String): List<MovieBoxSeason> {
+    if (!sourceProvider.isEnabled || subjectId.isBlank()) return emptyList()
     richDetailCache[subjectId]?.let { if (it.second.seasons.isNotEmpty()) return it.second.seasons }
-    return runCatching { movieBox.getEpisodes(subjectId) }.getOrDefault(emptyList())
+    return runCatching { sourceProvider.getEpisodes(subjectId) }.getOrDefault(emptyList())
   }
 
   suspend fun getStreams(
@@ -1085,13 +1175,14 @@ class MovieCatalogRepository(
     detailPath: String? = null,
     forceRefresh: Boolean = false,
   ): List<MovieBoxStream> {
+    if (!sourceProvider.isEnabled || subjectId.isBlank()) return emptyList()
     val key = "${subjectId}_${season}_${episode}"
     val hit = streamCache[key]
     if (!forceRefresh && hit != null && (System.currentTimeMillis() - hit.first) < STREAM_CACHE_TTL_MS) {
       return hit.second
     }
     return runCatching {
-      movieBox.getStreams(
+      sourceProvider.getStreams(
         subjectId = subjectId,
         season = season,
         episode = episode,
@@ -1112,13 +1203,14 @@ class MovieCatalogRepository(
     season: Int = 0,
     episode: Int = 0,
   ): List<MovieBoxSubtitle> {
+    if (!sourceProvider.isEnabled || subjectId.isBlank()) return emptyList()
     val key = "${subjectId}_${season}_${episode}"
     val hit = subtitleCache[key]
     if (hit != null && (System.currentTimeMillis() - hit.first) < DETAIL_CACHE_TTL_MS) {
       return hit.second
     }
     return runCatching {
-      movieBox.getSubtitles(subjectId = subjectId, season = season, episode = episode).also { subs ->
+      sourceProvider.getSubtitles(subjectId = subjectId, season = season, episode = episode).also { subs ->
         if (subs.isNotEmpty()) {
           subtitleCache[key] = System.currentTimeMillis() to subs
         }
@@ -1135,7 +1227,7 @@ class MovieCatalogRepository(
       return hit.second
     }
     return runCatching {
-      movieBox.fetchSubtitleCues(subtitleUrl).also { cues ->
+      sourceProvider.fetchSubtitleCues(subtitleUrl).also { cues ->
         if (cues.isNotEmpty()) {
           subtitleCuesCache[subtitleUrl] = System.currentTimeMillis() to cues
         }
@@ -1571,7 +1663,8 @@ class MovieCatalogRepository(
   companion object {
     private const val BASE_URL = "https://itunes.apple.com/"
     private const val SNAPSHOT_KEY = "catalog_home_snapshot_v3"
-    private const val SNAPSHOT_MAX_AGE_MS = 12 * 3600_000L
+    const val DISK_CACHE_FRESH_TTL_MS = 6L * 3600_000L
+    private const val SNAPSHOT_STALE_RETAIN_MS = 24L * 3600_000L
     private const val HOME_CACHE_TTL_MS = 5 * 60_000L
     private const val DETAIL_CACHE_TTL_MS = 5 * 60_000L
     private const val STREAM_CACHE_TTL_MS = 3 * 60_000L

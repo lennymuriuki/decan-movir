@@ -26,6 +26,8 @@ enum class MediaFilter(val label: String) {
 data class DiscoverUiState(
   val isLoading: Boolean = true,
   val isRefreshing: Boolean = false,
+  val isBackgroundRefreshing: Boolean = false,
+  val cacheTimestampMs: Long? = null,
   val isLoadingMore: Boolean = false,
   val isLoadingAnime: Boolean = false,
   val isLoadingCategory: Boolean = false,
@@ -87,6 +89,8 @@ class DiscoverViewModel(
         it.copy(
           isLoading = false,
           isRefreshing = true,
+          isBackgroundRefreshing = true,
+          cacheTimestampMs = snapshot.savedAtMs,
           spotlight = snapshot.spotlight,
           rankings = snapshot.rankings,
           anime = snapshot.anime,
@@ -150,6 +154,7 @@ class DiscoverViewModel(
         it.copy(
           isLoading = showFullLoader && it.allMovies.isEmpty(),
           isRefreshing = !showFullLoader || it.allMovies.isNotEmpty(),
+          isBackgroundRefreshing = it.allMovies.isNotEmpty(),
           errorMessage = null,
         )
       }
@@ -161,6 +166,8 @@ class DiscoverViewModel(
           it.copy(
             isLoading = false,
             isRefreshing = false,
+            isBackgroundRefreshing = false,
+            cacheTimestampMs = feed.savedAtMs,
             spotlight = feed.spotlight,
             rankings = feed.rankings,
             anime = feed.anime,
@@ -179,6 +186,8 @@ class DiscoverViewModel(
           it.copy(
             isLoading = false,
             isRefreshing = false,
+            isBackgroundRefreshing = false,
+            isOfflineFallback = it.allMovies.isNotEmpty() || it.isOfflineFallback,
             errorMessage =
               if (it.allMovies.isEmpty()) e.localizedMessage ?: "Failed to load movie catalog"
               else null,

@@ -8,12 +8,9 @@ import android.graphics.Rect
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.media.MediaPlayer
-import android.net.Uri
 import android.os.Build
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -61,6 +58,18 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import com.example.data.download.StreamDownloadManager
 import com.example.data.model.DramaEpisodeItem
 import com.example.data.model.DramaExperienceDetector
@@ -92,6 +101,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@OptIn(UnstableApi::class)
 @Composable
 fun VerticalDramaPlayerScreen(
   movieId: String,
@@ -107,6 +117,10 @@ fun VerticalDramaPlayerScreen(
   onToggleWatchlist: (Movie) -> Unit,
   onSaveFavorite: (Movie, WatchStatus, Boolean, Int, String) -> Unit,
   onNotify: (String) -> Unit,
+  onSetSubtitleOffsetMs: (Long) -> Unit = {},
+  onSetSubtitleFontScale: (Float) -> Unit = {},
+  onSetSubtitleTextColorArgb: (Long) -> Unit = {},
+  onSetSubtitleBgOpacity: (Float) -> Unit = {},
 ) {
   val context = LocalContext.current
   val view = LocalView.current
@@ -151,9 +165,8 @@ fun VerticalDramaPlayerScreen(
   var isLoadingStreams by remember { mutableStateOf(true) }
   var playerError by remember { mutableStateOf<String?>(null) }
 
-  // Active player state (strictly single MediaPlayer instance at any time)
-  var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
-  var surfaceHolderRef by remember { mutableStateOf<SurfaceHolder?>(null) }
+  // Active player state (strictly single ExoPlayer instance at any time)
+  var exoPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
   var isPlaying by remember { mutableStateOf(false) }
   var isBuffering by remember { mutableStateOf(true) }
   var currentPositionMs by remember { mutableLongStateOf(0L) }
@@ -194,15 +207,15 @@ fun VerticalDramaPlayerScreen(
       when (change) {
         AudioManager.AUDIOFOCUS_LOSS,
         AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-          runCatching { mediaPlayer?.pause() }
+          runCatching { exoPlayer?.pause() }
           isPlaying = false
         }
         AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-          runCatching { mediaPlayer?.setVolume(0.25f, 0.25f) }
+          runCatching { exoPlayer?.volume = 0.25f }
         }
         AudioManager.AUDIOFOCUS_GAIN -> {
           val outVol = if (isMuted) 0f else volume
-          runCatching { mediaPlayer?.setVolume(outVol, outVol) }
+          runCatching { exoPlayer?.volume = outVol }
         }
       }
     }
@@ -263,28 +276,26 @@ fun VerticalDramaPlayerScreen(
 
   fun releaseActivePlayer() {
     runCatching {
-      mediaPlayer?.stop()
-      mediaPlayer?.release()
+      exoPlayer?.stop()
+      exoPlayer?.release()
     }
-    mediaPlayer = null
+    exoPlayer = null
     isPlaying = false
   }
 
   fun togglePlayPause() {
-    val mp = mediaPlayer ?: return
-    runCatching {
-      if (mp.isPlaying) {
-        mp.pause()
-        isPlaying = false
-        persistCurrentEpisodeProgress(episodes.getOrNull(pagerState.currentPage))
-      } else {
-        if (requestPlaybackAudioFocus()) {
-          mp.start()
-          isPlaying = true
-        }
+    val player = exoPlayer ?: return
+    if (player.isPlaying) {
+      player.pause()
+      isPlaying = false
+      persistCurrentEpisodeProgress(episodes.getOrNull(pagerState.currentPage))
+    } else {
+      if (requestPlaybackAudioFocus()) {
+        player.play()
+        isPlaying = true
       }
-      interactionBump++
     }
+    interactionBump++
   }
 
   // Enforce portrait orientation & immersive bars for TikTok-style Drama viewing
@@ -321,8 +332,8 @@ fun VerticalDramaPlayerScreen(
       if (event == Lifecycle.Event.ON_STOP || (event == Lifecycle.Event.ON_PAUSE && !inPipNow)) {
         persistCurrentEpisodeProgress(episodes.getOrNull(pagerState.currentPage))
         runCatching {
-          if (mediaPlayer?.isPlaying == true) {
-            mediaPlayer?.pause()
+          if (exoPlayer?.isPlaying == true) {
+            exoPlayer?.pause()
           }
         }
         isPlaying = false
@@ -371,11 +382,15 @@ fun VerticalDramaPlayerScreen(
         val rich = catalogRepository.getMovieBoxRichDetail(sid)
         if (rich != null) {
           movie =
-            bridged!!.copy(
-              detailPath = rich.detailPath.ifBlank { bridged.detailPath },
-              posterUrl = bridged.posterUrl.ifBlank { rich.movie.posterUrl },
-              backdropUrl = bridged.backdropUrl.ifBlank { rich.movie.backdropUrl },
-            )
+            if (bridged != null) {
+              bridged.copy(
+                detailPath = rich.detailPath.ifBlank { bridged.detailPath },
+                posterUrl = bridged.posterUrl.ifBlank { rich.movie.posterUrl },
+                backdropUrl = bridged.backdropUrl.ifBlank { rich.movie.backdropUrl },
+              )
+            } else {
+              rich.movie
+            }
           dubs = rich.dubs
           seasons = rich.seasons
         }
@@ -422,11 +437,12 @@ fun VerticalDramaPlayerScreen(
     streams = resolvedStreams
     subtitles = resolvedSubs
 
-    val playable = resolvedStreams.filter { it.isPlayableDirect }
+    val direct = resolvedStreams.filter { it.isPlayableDirect }
+    val candidates = direct.ifEmpty { resolvedStreams }
     val preferred =
-      playable.firstOrNull { it.qualityValue == appSettings.preferredQuality }
-        ?: playable.minByOrNull { abs(it.qualityValue - appSettings.preferredQuality) }
-        ?: playable.firstOrNull()
+      candidates.firstOrNull { it.qualityValue == appSettings.preferredQuality }
+        ?: candidates.minByOrNull { abs(it.qualityValue - appSettings.preferredQuality) }
+        ?: candidates.firstOrNull()
     activeStream = preferred
 
     if (appSettings.autoLoadSubtitles && resolvedSubs.isNotEmpty()) {
@@ -494,106 +510,101 @@ fun VerticalDramaPlayerScreen(
   val playbackUrl = activeStream?.url ?: movie?.previewUrl
   val playbackHeaders = activeStream?.headers.orEmpty()
 
-  // Prepare MediaPlayer strictly for the currently visible page + active stream
-  LaunchedEffect(playbackUrl, surfaceHolderRef, pagerState.currentPage) {
-    val holder = surfaceHolderRef ?: return@LaunchedEffect
+  // Prepare Media3 ExoPlayer strictly for the currently visible page + active stream
+  LaunchedEffect(playbackUrl, playbackHeaders, pagerState.currentPage) {
     val url = playbackUrl ?: return@LaunchedEffect
 
     releaseActivePlayer()
     isBuffering = true
     playerError = null
 
-    val mp = MediaPlayer()
-    mediaPlayer = mp
-    try {
-      val uri = Uri.parse(url)
-      if (playbackHeaders.isNotEmpty()) mp.setDataSource(context, uri, playbackHeaders)
-      else mp.setDataSource(context, uri)
-      mp.setDisplay(holder)
-      mp.setScreenOnWhilePlaying(true)
-      val outVol = if (isMuted) 0f else volume
-      mp.setVolume(outVol, outVol)
-
-      mp.setOnVideoSizeChangedListener { _, w, h ->
-        if (w > 0 && h > 0) {
-          videoWidth = w
-          videoHeight = h
-        }
+    val httpFactory =
+      DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).apply {
+        if (playbackHeaders.isNotEmpty()) setDefaultRequestProperties(playbackHeaders)
       }
-      mp.setOnPreparedListener { prepared ->
-        isBuffering = false
-        durationMs = prepared.duration.toLong().coerceAtLeast(0L)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && playbackSpeed != 1.0f) {
-          runCatching {
-            prepared.playbackParams = prepared.playbackParams.setSpeed(playbackSpeed)
+    val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+    val player =
+      ExoPlayer.Builder(context)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+        .build()
+
+    player.volume = if (isMuted) 0f else volume
+    player.playbackParameters = PlaybackParameters(playbackSpeed)
+    player.addListener(
+      object : Player.Listener {
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+          if (videoSize.width > 0 && videoSize.height > 0) {
+            videoWidth = videoSize.width
+            videoHeight = videoSize.height
           }
         }
-        if (pendingSeekMs > 0L) {
-          runCatching { prepared.seekTo(pendingSeekMs.toInt()) }
-          currentPositionMs = pendingSeekMs
-          pendingSeekMs = 0L
+
+        override fun onIsPlayingChanged(playing: Boolean) {
+          isPlaying = playing
+          if (playing) isBuffering = false
         }
-        if (requestPlaybackAudioFocus()) {
-          prepared.start()
-          isPlaying = true
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+          when (playbackState) {
+            Player.STATE_BUFFERING -> isBuffering = true
+            Player.STATE_READY -> {
+              isBuffering = false
+              val dur = player.duration.coerceAtLeast(0L)
+              if (dur > 0L) durationMs = dur
+              if (pendingSeekMs > 0L) {
+                player.seekTo(pendingSeekMs)
+                currentPositionMs = pendingSeekMs
+                pendingSeekMs = 0L
+              }
+            }
+            Player.STATE_ENDED -> {
+              isPlaying = false
+              val currentIdx = pagerState.currentPage
+              movie?.let { m ->
+                progressStore?.saveEpisodeProgress(
+                  movieId = m.id,
+                  season = activeEp.season,
+                  episode = activeEp.episode,
+                  positionMs = durationMs,
+                  durationMs = durationMs,
+                )
+              }
+              if (appSettings.autoPlayNextEpisode && currentIdx < episodes.lastIndex) {
+                scope.launch { pagerState.animateScrollToPage(currentIdx + 1) }
+              } else {
+                controlsVisible = true
+              }
+            }
+            Player.STATE_IDLE -> isBuffering = false
+          }
         }
-      }
-      mp.setOnCompletionListener {
-        isPlaying = false
-        val currentIdx = pagerState.currentPage
-        movie?.let { m ->
-          progressStore?.saveEpisodeProgress(
-            movieId = m.id,
-            season = activeEp.season,
-            episode = activeEp.episode,
-            positionMs = durationMs,
-            durationMs = durationMs,
-          )
-        }
-        if (appSettings.autoPlayNextEpisode && currentIdx < episodes.lastIndex) {
-          scope.launch { pagerState.animateScrollToPage(currentIdx + 1) }
-        } else {
+
+        override fun onPlayerError(error: PlaybackException) {
+          isBuffering = false
+          isPlaying = false
+          playerError = "Playback interrupted. Tap Retry or swipe to another episode."
           controlsVisible = true
         }
       }
-      mp.setOnInfoListener { _, what, _ ->
-        when (what) {
-          MediaPlayer.MEDIA_INFO_BUFFERING_START -> isBuffering = true
-          MediaPlayer.MEDIA_INFO_BUFFERING_END,
-          MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> isBuffering = false
-        }
-        false
-      }
-      mp.setOnErrorListener { _, _, _ ->
-        isBuffering = false
-        isPlaying = false
-        playerError = "Playback interrupted. Tap Retry or swipe to another episode."
-        controlsVisible = true
-        true
-      }
-      mp.prepareAsync()
-    } catch (_: Exception) {
-      isBuffering = false
-      isPlaying = false
-      playerError = "Stream unavailable right now."
-    }
+    )
+
+    exoPlayer = player
+    player.setMediaItem(MediaItem.fromUri(url))
+    player.playWhenReady = requestPlaybackAudioFocus()
+    player.prepare()
   }
 
   // Playback progress polling & periodic persistence
-  LaunchedEffect(mediaPlayer, isPlaying, pagerState.currentPage) {
+  LaunchedEffect(exoPlayer, isPlaying, pagerState.currentPage) {
     var ticks = 0
     while (true) {
-      val mp = mediaPlayer
-      if (mp != null) {
-        runCatching {
-          if (mp.isPlaying) {
-            currentPositionMs = mp.currentPosition.toLong()
-            if (durationMs <= 0L) durationMs = mp.duration.toLong().coerceAtLeast(0L)
-            ticks++
-            if (ticks % 16 == 0) {
-              persistCurrentEpisodeProgress(episodes.getOrNull(pagerState.currentPage))
-            }
-          }
+      val player = exoPlayer
+      if (player != null && player.isPlaying) {
+        currentPositionMs = player.currentPosition.coerceAtLeast(0L)
+        if (durationMs <= 0L) durationMs = player.duration.coerceAtLeast(0L)
+        ticks++
+        if (ticks % 16 == 0) {
+          persistCurrentEpisodeProgress(episodes.getOrNull(pagerState.currentPage))
         }
       }
       delay(250L)
@@ -611,19 +622,12 @@ fun VerticalDramaPlayerScreen(
   }
 
   LaunchedEffect(playbackSpeed) {
-    val mp = mediaPlayer ?: return@LaunchedEffect
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-      runCatching {
-        val wasPlaying = mp.isPlaying
-        mp.playbackParams = mp.playbackParams.setSpeed(playbackSpeed)
-        if (!wasPlaying && mp.isPlaying) mp.pause()
-      }
-    }
+    exoPlayer?.playbackParameters = PlaybackParameters(playbackSpeed)
   }
 
-  val activeCue =
-    remember(subtitleCues, currentPositionMs) {
-      SrtParser.findActiveCue(subtitleCues, currentPositionMs)
+  val activeCaptionText =
+    remember(subtitleCues, currentPositionMs, appSettings.subtitleOffsetMs) {
+      SrtParser.findActiveCueText(subtitleCues, currentPositionMs, appSettings.subtitleOffsetMs)
     }
 
   val dramaTitle = movie?.title?.ifBlank { "Decan Drama" } ?: "Decan Drama"
@@ -637,23 +641,19 @@ fun VerticalDramaPlayerScreen(
     sourceRect = videoSurfaceRect,
     includeSeekActions = false,
     onPlay = {
-      mediaPlayer?.let { mp ->
-        runCatching {
-          if (!mp.isPlaying && requestPlaybackAudioFocus()) {
-            mp.start()
-            isPlaying = true
-          }
+      exoPlayer?.let { player ->
+        if (!player.isPlaying && requestPlaybackAudioFocus()) {
+          player.play()
+          isPlaying = true
         }
       }
     },
     onPause = {
-      mediaPlayer?.let { mp ->
-        runCatching {
-          if (mp.isPlaying) {
-            mp.pause()
-            isPlaying = false
-            persistCurrentEpisodeProgress(episodes.getOrNull(pagerState.currentPage))
-          }
+      exoPlayer?.let { player ->
+        if (player.isPlaying) {
+          player.pause()
+          isPlaying = false
+          persistCurrentEpisodeProgress(episodes.getOrNull(pagerState.currentPage))
         }
       }
     },
@@ -725,48 +725,48 @@ fun VerticalDramaPlayerScreen(
         }
 
         if (isCurrentPage && playbackUrl != null && playerError == null) {
+          val targetResizeMode =
+            if (fillScreen) AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            else AspectRatioFrameLayout.RESIZE_MODE_FIT
           AndroidView(
             factory = { ctx ->
-              SurfaceView(ctx).apply {
-                holder.addCallback(
-                  object : SurfaceHolder.Callback {
-                    override fun surfaceCreated(h: SurfaceHolder) {
-                      surfaceHolderRef = h
-                    }
-
-                    override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, hgt: Int) {
-                      surfaceHolderRef = h
-                    }
-
-                    override fun surfaceDestroyed(h: SurfaceHolder) {
-                      if (surfaceHolderRef == h) surfaceHolderRef = null
-                    }
-                  }
-                )
+              PlayerView(ctx).apply {
+                useController = false
+                keepScreenOn = true
+                resizeMode = targetResizeMode
+                setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                player = exoPlayer
               }
             },
-            modifier = surfaceModifier,
+            update = { pv ->
+              pv.resizeMode = targetResizeMode
+              if (pv.player !== exoPlayer) {
+                pv.player = exoPlayer
+              }
+            },
+            modifier = Modifier.fillMaxSize(),
           )
         }
 
         if (isCurrentPage && isInPipMode) {
-          val cueText = activeCue?.text
+          val cueText = activeCaptionText
           if (!cueText.isNullOrBlank()) {
             Surface(
-              color = Color.Black.copy(alpha = 0.72f),
+              color = Color.Black.copy(alpha = appSettings.subtitleBgOpacity.coerceIn(0f, 1f)),
               shape = MaterialTheme.shapes.extraSmall,
               modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 8.dp, vertical = 6.dp),
             ) {
               Text(
                 text = cueText,
                 style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
+                color = Color(appSettings.subtitleTextColorArgb),
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
               )
             }
           }
         } else if (isCurrentPage) {
+          val canDownloadEp = streams.isEmpty() || streams.any { it.isPlayableDirect }
           val overlayUiState =
             DramaPlayerUiState(
               dramaTitle = dramaTitle,
@@ -781,13 +781,17 @@ fun VerticalDramaPlayerScreen(
               isLiked = isLiked,
               isInWatchlist = savedEntry != null,
               ccActive = activeSubtitle != null,
-              activeCaptionText = activeCue?.text,
+              activeCaptionText = activeCaptionText,
+              subtitleFontScale = appSettings.subtitleFontScale,
+              subtitleTextColorArgb = appSettings.subtitleTextColorArgb,
+              subtitleBgOpacity = appSettings.subtitleBgOpacity,
               currentPositionMs = currentPositionMs,
               durationMs = durationMs,
               qualityLabel = activeStream?.quality,
               playbackSpeed = playbackSpeed,
               fillScreen = fillScreen,
               canEnterPip = pipSupported,
+              canDownloadEpisode = canDownloadEp,
             )
 
           DramaPlayerOverlay(
@@ -800,10 +804,8 @@ fun VerticalDramaPlayerScreen(
             onPlayPause = { togglePlayPause() },
             onSeekTo = { targetMs ->
               val clamped = targetMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
-              runCatching {
-                mediaPlayer?.seekTo(clamped.toInt())
-                currentPositionMs = clamped
-              }
+              exoPlayer?.seekTo(clamped)
+              currentPositionMs = clamped
               interactionBump++
             },
             onToggleLike = {
@@ -919,6 +921,7 @@ fun VerticalDramaPlayerScreen(
         )
       },
       onDismiss = { showMoreSheet = false },
+      canDownloadEpisode = streams.isEmpty() || streams.any { it.isPlayableDirect },
     )
   }
 
@@ -952,7 +955,7 @@ fun VerticalDramaPlayerScreen(
             0,
           )
           val outVol = if (isMuted) 0f else clamped
-          mediaPlayer?.setVolume(outVol, outVol)
+          exoPlayer?.volume = outVol
         }
       },
       onDismiss = { showSettingsSheet = false },
@@ -985,6 +988,7 @@ fun VerticalDramaPlayerScreen(
           episode = activeEp.episode,
           isSeries = true,
           allowMetered = appSettings.allowMeteredDownloads,
+          allowRoaming = appSettings.allowRoamingDownloads,
           storageLocation = appSettings.storageLocation,
           movieId = movie?.id.orEmpty(),
           posterUrl = movie?.posterUrl.orEmpty(),
@@ -997,6 +1001,14 @@ fun VerticalDramaPlayerScreen(
           .onFailure { err -> onNotify(err.message ?: "Subtitle download unavailable") }
       },
       onDismiss = { showSubtitleSheet = false },
+      subtitleOffsetMs = appSettings.subtitleOffsetMs,
+      subtitleFontScale = appSettings.subtitleFontScale,
+      subtitleTextColorArgb = appSettings.subtitleTextColorArgb,
+      subtitleBgOpacity = appSettings.subtitleBgOpacity,
+      onOffsetChange = onSetSubtitleOffsetMs,
+      onFontScaleChange = onSetSubtitleFontScale,
+      onTextColorChange = onSetSubtitleTextColorArgb,
+      onBgOpacityChange = onSetSubtitleBgOpacity,
     )
   }
 
@@ -1013,6 +1025,7 @@ fun VerticalDramaPlayerScreen(
       defaultIncludeSubs = appSettings.includeSubtitlesInBatch,
       storageLocation = appSettings.storageLocation,
       notifyDownloads = appSettings.enableDownloadNotifications,
+      allowRoaming = appSettings.allowRoamingDownloads,
       onDismiss = { showBatchDownloadSheet = false },
       onNotify = onNotify,
     )

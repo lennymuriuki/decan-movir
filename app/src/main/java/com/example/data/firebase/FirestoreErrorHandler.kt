@@ -1,10 +1,9 @@
 package com.example.data.firebase
 
 import android.util.Log
-import com.google.firebase.auth.FirebaseAuth
+import com.example.util.AppCrashLogStore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
-import org.json.JSONArray
 import org.json.JSONObject
 
 enum class OperationType(val value: String) {
@@ -16,46 +15,40 @@ enum class OperationType(val value: String) {
   WRITE("write"),
 }
 
+internal fun redactFirestorePath(path: String?): String? {
+  if (path.isNullOrBlank()) return path
+  return path.replace(Regex("""(^|/)users/[^/]+"""), "$1users/{uid}")
+}
+
 fun handleFirestoreError(
   exception: Throwable,
   operationType: OperationType,
   path: String?,
 ): String {
   val causes = generateSequence(exception) { it.cause }
+  val firestoreError =
+    causes.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
   val rootError =
-    causes.firstOrNull { it is FirebaseFirestoreException }
+    firestoreError
       ?: causes.firstOrNull { it !is CancellationException }
       ?: exception
 
-  val auth = FirebaseAuth.getInstance()
-  val currentUser = auth.currentUser
-
-  val providerInfoList =
-    currentUser?.providerData?.map { provider ->
-      JSONObject().apply {
-        put("providerId", provider.providerId)
-        put("email", provider.email)
-      }
-    } ?: emptyList()
-
-  val authInfoJson =
-    JSONObject().apply {
-      put("userId", currentUser?.uid)
-      put("email", currentUser?.email)
-      put("emailVerified", currentUser?.isEmailVerified)
-      put("tenantId", currentUser?.tenantId)
-      put("providerInfo", JSONArray(providerInfoList))
-    }
+  val redactedPath = redactFirestorePath(path)
+  val errorCode = firestoreError?.code?.name ?: rootError::class.java.simpleName
 
   val errorInfoJson =
     JSONObject().apply {
-      put("error", rootError.message ?: rootError.toString())
       put("operationType", operationType.value)
-      put("path", path)
-      put("authInfo", authInfoJson)
+      put("path", redactedPath ?: "")
+      put("errorCode", errorCode)
     }
 
   val jsonString = errorInfoJson.toString()
   Log.e("FirestoreError", "Firestore Error: $jsonString")
+  AppCrashLogStore.record(
+    tag = "FirestoreError",
+    level = "ERROR",
+    message = "$errorCode on ${operationType.value} (${redactedPath ?: "unknown"})",
+  )
   return jsonString
 }

@@ -105,7 +105,13 @@ object DramaExperienceDetector {
               globalIndex = globalIdx,
               totalCount = total,
               title = "$cleanTitle • Episode $ep",
-              subtitleLabel = "Season %02d • Episode %02d".format(seasonObj.season, ep),
+              subtitleLabel =
+                java.lang.String.format(
+                  java.util.Locale.US,
+                  "Season %02d • Episode %02d",
+                  seasonObj.season,
+                  ep,
+                ),
               description = baseDescription,
             )
           )

@@ -2,10 +2,12 @@ package com.example.data.remote
 
 import android.os.Build
 import androidx.compose.runtime.Immutable
+import com.example.util.UrlValidator
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,6 +31,9 @@ data class GitHubReleaseAsset(
     get() =
       name.endsWith(".apk", ignoreCase = true) ||
         contentType.equals(APK_MIME_TYPE, ignoreCase = true)
+
+  val hasValidChecksum: Boolean
+    get() = GitHubUpdateRepository.isValidSha256Hex(sha256)
 
   companion object {
     const val APK_MIME_TYPE = "application/vnd.android.package-archive"
@@ -63,7 +68,10 @@ data class GitHubReleaseInfo(
                 JSONObject().apply {
                   put("name", a.name)
                   put("browser_download_url", a.downloadUrl)
-                  put("size", if (a.sizeBytes > 0L) a.sizeBytes else (a.sizeMb * 1024.0 * 1024.0).toLong())
+                  put(
+                    "size",
+                    if (a.sizeBytes > 0L) a.sizeBytes else (a.sizeMb * 1024.0 * 1024.0).toLong(),
+                  )
                   put("content_type", a.contentType)
                   if (!a.sha256.isNullOrBlank()) put("sha256", a.sha256)
                 }
@@ -104,7 +112,8 @@ class GitHubUpdateRepository(
           runCatching {
             client.newCall(latestReq).execute().use { resp ->
               when {
-                resp.isSuccessful -> parseRelease(JSONObject(resp.body?.string().orEmpty()), currentVersion)
+                resp.isSuccessful ->
+                  parseRelease(JSONObject(resp.body?.string().orEmpty()), currentVersion)
                 resp.code == 404 -> fetchFallbackRelease(cleanSlug, currentVersion)
                 else -> null
               }
@@ -118,11 +127,14 @@ class GitHubUpdateRepository(
           return@runCatching enrichReleaseChecksums(apiResult)
         }
 
-        // Fallback to Atom feed (not subject to GitHub REST API 60 req/hr unauthenticated limit)
+        // Atom fallback discovers the latest tag, then queries GitHub API for real assets;
+        // never synthesizes unverified download URLs (Fix 32).
         val atomResult = fetchReleasesAtomResult(cleanSlug, currentVersion)
         val firstAtom = atomResult.getOrNull()?.firstOrNull()
         if (firstAtom != null) {
-          return@runCatching enrichReleaseChecksums(firstAtom)
+          val resolvedViaTagApi =
+            fetchReleaseByTag(cleanSlug, firstAtom.tagName, currentVersion) ?: firstAtom
+          return@runCatching enrichReleaseChecksums(resolvedViaTagApi)
         }
         val atomErr = atomResult.exceptionOrNull()
         if (apiNetworkError != null && atomErr != null) {
@@ -154,7 +166,9 @@ class GitHubUpdateRepository(
               val arr = JSONArray(resp.body?.string().orEmpty())
               buildList<GitHubReleaseInfo> {
                 for (i in 0 until arr.length()) {
-                  arr.optJSONObject(i)?.let { add(parseRelease(it, currentVersion)) }
+                  arr.optJSONObject(i)?.let {
+                    add(enrichReleaseChecksums(parseRelease(it, currentVersion)))
+                  }
                 }
               }
             }
@@ -162,19 +176,32 @@ class GitHubUpdateRepository(
 
         if (apiList != null && apiList.isNotEmpty()) return@runCatching apiList
 
-        fetchReleasesAtom(cleanSlug, currentVersion)
+        fetchReleasesAtom(cleanSlug, currentVersion).map { info ->
+          val tagResolved =
+            fetchReleaseByTag(cleanSlug, info.tagName, currentVersion) ?: info
+          enrichReleaseChecksums(tagResolved)
+        }
       }
     }
 
   suspend fun downloadApkToFile(
     apkUrl: String,
     destFile: File,
-    expectedSha256: String? = null,
+    expectedSha256: String?,
     onProgress: (Float) -> Unit,
   ): Result<File> =
     withContext(Dispatchers.IO) {
       val partFile = File(destFile.parentFile, "${destFile.name}.part")
       runCatching {
+        require(UrlValidator.isAllowedGitHubUpdateUrl(apkUrl)) {
+          "Blocked update download from untrusted URL host."
+        }
+        // Checksum is mandatory: no hash, no install (Fix 12)
+        val expectedClean = expectedSha256?.trim()?.lowercase(Locale.US)
+        require(isValidSha256Hex(expectedClean)) {
+          "Security check failed: release asset is missing a SHA-256 checksum."
+        }
+
         destFile.parentFile?.mkdirs()
         if (partFile.exists()) partFile.delete()
 
@@ -217,12 +244,10 @@ class GitHubUpdateRepository(
             throw IllegalStateException("Downloaded file is not a valid APK archive")
           }
 
-          val expectedClean = expectedSha256?.trim()?.lowercase()?.takeIf { it.length == 64 }
-          if (expectedClean != null) {
-            val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
-            if (!actualHex.equals(expectedClean, ignoreCase = true)) {
-              throw IllegalStateException("APK verification failed (SHA-256 mismatch)")
-            }
+          val actualHex =
+            digest.digest().joinToString("") { String.format(Locale.US, "%02x", it) }
+          if (!actualHex.equals(expectedClean, ignoreCase = true)) {
+            throw IllegalStateException("APK verification failed (SHA-256 mismatch)")
           }
 
           if (destFile.exists()) destFile.delete()
@@ -238,35 +263,61 @@ class GitHubUpdateRepository(
       }
     }
 
+  private fun fetchReleaseByTag(
+    cleanSlug: String,
+    tagName: String,
+    currentVersion: String,
+  ): GitHubReleaseInfo? =
+    runCatching {
+      val req =
+        Request.Builder()
+          .url("https://api.github.com/repos/$cleanSlug/releases/tags/$tagName")
+          .addHeader("Accept", "application/vnd.github+json")
+          .addHeader("User-Agent", "DecanMovie-Android")
+          .build()
+      client.newCall(req).execute().use { resp ->
+        if (!resp.isSuccessful) null
+        else parseRelease(JSONObject(resp.body?.string().orEmpty()), currentVersion)
+      }
+    }.getOrNull()
+
   private fun enrichReleaseChecksums(info: GitHubReleaseInfo): GitHubReleaseInfo {
     if (info.assets.isEmpty() || info.assets.all { !it.sha256.isNullOrBlank() }) return info
-    val checksumAsset =
-      info.assets.firstOrNull { asset ->
-        val n = asset.name.lowercase()
-        (n.endsWith(".sha256") || n.endsWith(".sha256sum") || n.contains("checksum") || n.contains("sha256")) &&
-          asset.sizeBytes in 1L..(64 * 1024L)
-      } ?: return info
+    val checksumAssets =
+      info.assets.filter { asset ->
+        val n = asset.name.lowercase(Locale.US)
+        (n.endsWith(".sha256") ||
+          n.endsWith(".sha256sum") ||
+          n.contains("checksum") ||
+          n.contains("sha256")) && asset.sizeBytes in 1L..(64 * 1024L)
+      }
+    if (checksumAssets.isEmpty()) return info
 
-    val checksumText =
-      runCatching {
-        val req =
-          Request.Builder()
-            .url(checksumAsset.downloadUrl)
-            .addHeader("User-Agent", "DecanMovie-Android")
-            .build()
-        client.newCall(req).execute().use { resp ->
-          if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+    val combinedText =
+      checksumAssets
+        .mapNotNull { checksumAsset ->
+          if (!UrlValidator.isAllowedGitHubUpdateUrl(checksumAsset.downloadUrl)) return@mapNotNull null
+          runCatching {
+            val req =
+              Request.Builder()
+                .url(checksumAsset.downloadUrl)
+                .addHeader("User-Agent", "DecanMovie-Android")
+                .build()
+            client.newCall(req).execute().use { resp ->
+              if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+            }
+          }.getOrNull()
         }
-      }.getOrDefault("")
+        .joinToString("\n")
 
-    if (checksumText.isBlank()) return info
-    val parsedMap = parseChecksumsFromText(checksumText, info.assets.map { it.name })
+    if (combinedText.isBlank()) return info
+    val parsedMap = parseChecksumsFromText(combinedText, info.assets.map { it.name })
     if (parsedMap.isEmpty()) return info
 
     val updatedAssets =
       info.assets.map { asset ->
         if (!asset.sha256.isNullOrBlank()) asset
-        else asset.copy(sha256 = parsedMap[asset.name] ?: parsedMap["*"])
+        else asset.copy(sha256 = parsedMap[asset.name])
       }
     return info.copy(assets = updatedAssets)
   }
@@ -313,8 +364,14 @@ class GitHubUpdateRepository(
   private fun fetchReleasesAtom(
     cleanSlug: String,
     currentVersion: String,
-  ): List<GitHubReleaseInfo> = fetchReleasesAtomResult(cleanSlug, currentVersion).getOrDefault(emptyList())
+  ): List<GitHubReleaseInfo> =
+    fetchReleasesAtomResult(cleanSlug, currentVersion).getOrDefault(emptyList())
 
+  /**
+   * Parses GitHub Atom entries WITHOUT synthesizing speculative direct download URLs (Fix 32).
+   * Callers query the GitHub release tag API when possible, and otherwise present the release
+   * page [htmlUrl] in the browser.
+   */
   internal fun parseAtomXml(
     xml: String,
     cleanSlug: String,
@@ -369,20 +426,6 @@ class GitHubUpdateRepository(
                   ?: title.trim().split(" ").firstOrNull().orEmpty().ifBlank { "v1.0" }
               val cleanText =
                 content.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim()
-              val debugApkName = "decan-movie-$tagName-debug.apk"
-              val signedReleaseApkName = "decan-movie-$tagName-release.apk"
-              val releaseApkName = "decan-movie-$tagName.apk"
-              val checksumMap =
-                parseChecksumsFromText(
-                  cleanText,
-                  listOf(debugApkName, signedReleaseApkName, releaseApkName),
-                )
-              val debugApkUrl =
-                "https://github.com/$cleanSlug/releases/download/$tagName/$debugApkName"
-              val signedReleaseApkUrl =
-                "https://github.com/$cleanSlug/releases/download/$tagName/$signedReleaseApkName"
-              val releaseApkUrl =
-                "https://github.com/$cleanSlug/releases/download/$tagName/$releaseApkName"
               list.add(
                 GitHubReleaseInfo(
                   tagName = tagName,
@@ -390,34 +433,13 @@ class GitHubUpdateRepository(
                   changelog = cleanText.ifBlank { "New Decan Movie update available." },
                   publishedAt = updated.take(10),
                   htmlUrl =
-                    linkHref.ifBlank { "https://github.com/$cleanSlug/releases/tag/$tagName" },
-                  isPrerelease = tagName.contains("beta", ignoreCase = true) ||
-                    tagName.contains("rc", ignoreCase = true) ||
-                    tagName.contains("alpha", ignoreCase = true),
-                  assets =
-                    listOf(
-                      GitHubReleaseAsset(
-                        name = debugApkName,
-                        downloadUrl = debugApkUrl,
-                        sizeMb = 0.0,
-                        contentType = GitHubReleaseAsset.APK_MIME_TYPE,
-                        sha256 = checksumMap[debugApkName] ?: checksumMap["*"],
-                      ),
-                      GitHubReleaseAsset(
-                        name = signedReleaseApkName,
-                        downloadUrl = signedReleaseApkUrl,
-                        sizeMb = 0.0,
-                        contentType = GitHubReleaseAsset.APK_MIME_TYPE,
-                        sha256 = checksumMap[signedReleaseApkName] ?: checksumMap["*"],
-                      ),
-                      GitHubReleaseAsset(
-                        name = releaseApkName,
-                        downloadUrl = releaseApkUrl,
-                        sizeMb = 0.0,
-                        contentType = GitHubReleaseAsset.APK_MIME_TYPE,
-                        sha256 = checksumMap[releaseApkName] ?: checksumMap["*"],
-                      ),
-                    ),
+                    linkHref.takeIf { UrlValidator.isAllowedGitHubUpdateUrl(it) }
+                      ?: "https://github.com/$cleanSlug/releases/tag/$tagName",
+                  isPrerelease =
+                    tagName.contains("beta", ignoreCase = true) ||
+                      tagName.contains("rc", ignoreCase = true) ||
+                      tagName.contains("alpha", ignoreCase = true),
+                  assets = emptyList(),
                   isNewerThanCurrent =
                     isNewerVersion(remoteTag = tagName, currentVersion = currentVersion),
                 )
@@ -443,6 +465,9 @@ class GitHubUpdateRepository(
         if (url.isNotBlank()) {
           val sizeBytes = a.optLong("size", 0L)
           val sizeMb = ((sizeBytes / (1024.0 * 1024.0)) * 10.0).toInt() / 10.0
+          val rawDigest = a.optString("digest").takeIf { it.startsWith("sha256:", true) }
+            ?.substringAfter(":")?.trim()
+          val rawSha = a.optString("sha256").takeIf { it.isNotBlank() && it != "null" }
           add(
             GitHubReleaseAsset(
               name = a.optString("name", "release-asset"),
@@ -450,7 +475,7 @@ class GitHubUpdateRepository(
               sizeMb = sizeMb,
               sizeBytes = sizeBytes,
               contentType = a.optString("content_type", ""),
-              sha256 = a.optString("sha256").takeIf { it.isNotBlank() && it != "null" },
+              sha256 = rawSha ?: rawDigest,
             )
           )
         }
@@ -461,7 +486,7 @@ class GitHubUpdateRepository(
       rawAssets.map { asset ->
         if (!asset.sha256.isNullOrBlank()) asset
         else if (asset.isApkPackage) {
-          asset.copy(sha256 = checksumMap[asset.name] ?: checksumMap["*"])
+          asset.copy(sha256 = checksumMap[asset.name])
         } else asset
       }
     return GitHubReleaseInfo(
@@ -478,6 +503,11 @@ class GitHubUpdateRepository(
 
   companion object {
     private val HEX_64_REGEX = Regex("(?i)\\b([0-9a-f]{64})\\b")
+
+    fun isValidSha256Hex(raw: String?): Boolean {
+      val clean = raw?.trim().orEmpty()
+      return clean.length == 64 && clean.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+    }
 
     fun parseReleaseJson(json: String, currentVersion: String): GitHubReleaseInfo? =
       runCatching {
@@ -496,7 +526,6 @@ class GitHubUpdateRepository(
         if (r > c) return true
         if (r < c) return false
       }
-      // Same core numbers: stable release > prerelease
       if (remotePre == null && currentPre != null) return true
       if (remotePre != null && currentPre == null) return false
       if (remotePre == null || currentPre == null) return false
@@ -524,9 +553,9 @@ class GitHubUpdateRepository(
         val cmp =
           when {
             rn != null && cn != null -> rn.compareTo(cn)
-            rn != null -> -1 // numeric identifiers have lower precedence than non-numeric
+            rn != null -> -1
             cn != null -> 1
-            else -> rp.lowercase().compareTo(cp.lowercase())
+            else -> rp.lowercase(Locale.US).compareTo(cp.lowercase(Locale.US))
           }
         if (cmp != 0) return cmp
       }
@@ -544,7 +573,7 @@ class GitHubUpdateRepository(
       val knownAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
       val abiCompatible =
         apks.filter { asset ->
-          val lowerName = asset.name.lowercase()
+          val lowerName = asset.name.lowercase(Locale.US)
           val matchedAbi = knownAbis.firstOrNull { lowerName.contains(it) }
           matchedAbi == null ||
             lowerName.contains("universal") ||
@@ -552,14 +581,14 @@ class GitHubUpdateRepository(
         }.ifEmpty { apks }
 
       fun scoreAsset(asset: GitHubReleaseAsset): Int {
-        val nameLower = asset.name.lowercase()
+        val nameLower = asset.name.lowercase(Locale.US)
         var score = 0
         if (asset.contentType.equals(GitHubReleaseAsset.APK_MIME_TYPE, ignoreCase = true)) {
           score += 50
         }
-        if (!asset.sha256.isNullOrBlank()) score += 20
+        if (asset.hasValidChecksum) score += 20
         val abiIndex =
-          supportedAbis.indexOfFirst { abi -> nameLower.contains(abi.lowercase()) }
+          supportedAbis.indexOfFirst { abi -> nameLower.contains(abi.lowercase(Locale.US)) }
         if (abiIndex >= 0) {
           score += (40 - abiIndex * 8).coerceAtLeast(10)
         } else if (nameLower.contains("universal")) {
@@ -578,25 +607,24 @@ class GitHubUpdateRepository(
       return abiCompatible.maxByOrNull(::scoreAsset)
     }
 
+    /**
+     * Parses strict filename-matched SHA-256 hashes from checksum manifests or release notes.
+     * Wildcard "*" fallback is removed: a hash applies ONLY to assets named on the same line (Fix 12).
+     */
     internal fun parseChecksumsFromText(
       text: String,
       assetNames: List<String>,
     ): Map<String, String> {
-      if (text.isBlank()) return emptyMap()
+      if (text.isBlank() || assetNames.isEmpty()) return emptyMap()
       val result = mutableMapOf<String, String>()
       val lines = text.lines()
       for (line in lines) {
         val match = HEX_64_REGEX.find(line) ?: continue
-        val hash = match.groupValues[1].lowercase()
-        val matchedName = assetNames.firstOrNull { line.contains(it, ignoreCase = true) }
-        if (matchedName != null) {
+        val hash = match.groupValues[1].lowercase(Locale.US)
+        val matchedNames = assetNames.filter { line.contains(it, ignoreCase = true) }
+        matchedNames.forEach { matchedName ->
           result[matchedName] = hash
-        } else if (!result.containsKey("*")) {
-          result["*"] = hash
         }
-      }
-      if (result.isEmpty()) {
-        HEX_64_REGEX.find(text)?.let { result["*"] = it.groupValues[1].lowercase() }
       }
       return result
     }
@@ -626,7 +654,7 @@ class GitHubUpdateRepository(
           digest.update(buf, 0, read)
         }
       }
-      return digest.digest().joinToString("") { "%02x".format(it) }
+      return digest.digest().joinToString("") { String.format(Locale.US, "%02x", it) }
     }
   }
 }

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LocalMovies
 import androidx.compose.material.icons.filled.Notifications
@@ -56,8 +57,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +70,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.example.R
 import com.example.data.model.Movie
 import com.example.data.model.SavedMovieEntry
@@ -90,6 +96,7 @@ fun DiscoverScreen(
   savedLibraryMap: Map<String, SavedMovieEntry>,
   continueWatching: List<ContinueWatchingEntry>,
   unreadNotifications: Int,
+  reducedMotion: Boolean = false,
   onRefresh: () -> Unit,
   onSelectMediaFilter: (MediaFilter) -> Unit,
   onSelectGenre: (String) -> Unit,
@@ -99,6 +106,7 @@ fun DiscoverScreen(
   onOpenMovie: (Movie) -> Unit,
   onPlayMovie: (Movie) -> Unit,
   onResumeWatching: (ContinueWatchingEntry) -> Unit,
+  onMarkContinueWatchingWatched: (ContinueWatchingEntry) -> Unit = {},
   onRemoveContinueWatching: (String) -> Unit,
   onToggleWatchlist: (Movie) -> Unit,
   onLoadMore: () -> Unit,
@@ -224,8 +232,20 @@ fun DiscoverScreen(
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                 )
+                val cacheStatusSuffix =
+                  remember(uiState.cacheTimestampMs, uiState.isBackgroundRefreshing) {
+                    when {
+                      uiState.isBackgroundRefreshing -> " • Refreshing…"
+                      uiState.cacheTimestampMs != null -> {
+                        val timeText =
+                          SimpleDateFormat("HH:mm", Locale.US).format(Date(uiState.cacheTimestampMs))
+                        " • Updated $timeText"
+                      }
+                      else -> ""
+                    }
+                  }
                 Text(
-                  text = "${uiState.allMovies.size} titles • Movies, Series & Anime",
+                  text = "${uiState.allMovies.size} titles • Movies, Series & Anime$cacheStatusSuffix",
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                   maxLines = 1,
@@ -237,7 +257,8 @@ fun DiscoverScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
               IconButton(
                 onClick = onOpenNotifications,
-                modifier = Modifier.testTag("discover_notifications_button"),
+                modifier =
+                  Modifier.minimumInteractiveComponentSize().testTag("discover_notifications_button"),
               ) {
                 BadgedBox(
                   badge = {
@@ -257,7 +278,8 @@ fun DiscoverScreen(
               }
               IconButton(
                 onClick = onOpenDownloads,
-                modifier = Modifier.testTag("discover_downloads_button"),
+                modifier =
+                  Modifier.minimumInteractiveComponentSize().testTag("discover_downloads_button"),
               ) {
                 Icon(
                   imageVector = Icons.Filled.Download,
@@ -267,7 +289,8 @@ fun DiscoverScreen(
               }
               IconButton(
                 onClick = onRefresh,
-                modifier = Modifier.testTag("discover_refresh_button"),
+                modifier =
+                  Modifier.minimumInteractiveComponentSize().testTag("discover_refresh_button"),
               ) {
                 Icon(
                   imageVector = Icons.Filled.Refresh,
@@ -277,7 +300,8 @@ fun DiscoverScreen(
               }
               IconButton(
                 onClick = onOpenSettings,
-                modifier = Modifier.testTag("discover_settings_button"),
+                modifier =
+                  Modifier.minimumInteractiveComponentSize().testTag("discover_settings_button"),
               ) {
                 BadgedBox(
                   badge = {
@@ -690,6 +714,7 @@ fun DiscoverScreen(
                       onToggleWatchlist = { onToggleWatchlist(movie) },
                       rankOverride = rankBadge,
                       compact = true,
+                      reducedMotion = reducedMotion,
                       modifier = Modifier.weight(1f),
                     )
                   }
@@ -760,6 +785,7 @@ fun DiscoverScreen(
                       ContinueWatchingCard(
                         entry = cw,
                         onResume = { onResumeWatching(cw) },
+                        onMarkWatched = { onMarkContinueWatchingWatched(cw) },
                         onRemove = { onRemoveContinueWatching(cw.movieId) },
                       )
                     }
@@ -776,6 +802,7 @@ fun DiscoverScreen(
                   movies = uiState.rankings.take(15),
                   keyPrefix = "top_rank",
                   showRankBadge = true,
+                  reducedMotion = reducedMotion,
                   savedLibraryMap = savedLibraryMap,
                   onOpenMovie = onOpenMovie,
                   onToggleWatchlist = onToggleWatchlist,
@@ -792,6 +819,7 @@ fun DiscoverScreen(
                   movies = uiState.recommendations,
                   keyPrefix = "rec_for_you",
                   showRankBadge = false,
+                  reducedMotion = reducedMotion,
                   savedLibraryMap = savedLibraryMap,
                   onOpenMovie = onOpenMovie,
                   onToggleWatchlist = onToggleWatchlist,
@@ -807,6 +835,7 @@ fun DiscoverScreen(
                   movies = uiState.anime,
                   keyPrefix = "anime_rail",
                   showRankBadge = false,
+                  reducedMotion = reducedMotion,
                   savedLibraryMap = savedLibraryMap,
                   onOpenMovie = onOpenMovie,
                   onToggleWatchlist = onToggleWatchlist,
@@ -822,6 +851,7 @@ fun DiscoverScreen(
                 movies = rail.movies,
                 keyPrefix = rail.id,
                 showRankBadge = false,
+                reducedMotion = reducedMotion,
                 savedLibraryMap = savedLibraryMap,
                 onOpenMovie = onOpenMovie,
                 onToggleWatchlist = onToggleWatchlist,
@@ -934,6 +964,7 @@ private fun DiscoverHorizontalSection(
   movies: List<Movie>,
   keyPrefix: String,
   showRankBadge: Boolean,
+  reducedMotion: Boolean = false,
   savedLibraryMap: Map<String, SavedMovieEntry>,
   onOpenMovie: (Movie) -> Unit,
   onToggleWatchlist: (Movie) -> Unit,
@@ -974,6 +1005,7 @@ private fun DiscoverHorizontalSection(
           onToggleWatchlist = { onToggleWatchlist(movie) },
           rankOverride = if (showRankBadge) (movie.rankPosition ?: (index + 1)) else null,
           compact = true,
+          reducedMotion = reducedMotion,
           modifier = Modifier.width(112.dp),
         )
       }
@@ -1072,10 +1104,16 @@ private fun RankedChartCard(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
       ) {
-        FilledTonalIconButton(onClick = onPlay, modifier = Modifier.size(40.dp)) {
+        FilledTonalIconButton(
+          onClick = onPlay,
+          modifier = Modifier.size(40.dp).minimumInteractiveComponentSize(),
+        ) {
           Icon(imageVector = Icons.Filled.PlayArrow, contentDescription = "Watch now")
         }
-        IconButton(onClick = onToggleWatchlist, modifier = Modifier.size(40.dp)) {
+        IconButton(
+          onClick = onToggleWatchlist,
+          modifier = Modifier.size(40.dp).minimumInteractiveComponentSize(),
+        ) {
           Icon(
             imageVector =
               if (savedEntry != null) Icons.Filled.Bookmark else Icons.Filled.BookmarkAdd,
@@ -1094,6 +1132,7 @@ private fun RankedChartCard(
 private fun ContinueWatchingCard(
   entry: ContinueWatchingEntry,
   onResume: () -> Unit,
+  onMarkWatched: () -> Unit,
   onRemove: () -> Unit,
 ) {
   Card(
@@ -1133,16 +1172,35 @@ private fun ContinueWatchingCard(
             }
           }
         }
-        IconButton(
-          onClick = onRemove,
-          modifier = Modifier.align(Alignment.TopEnd).size(30.dp),
+        Row(
+          modifier = Modifier.align(Alignment.TopEnd),
+          verticalAlignment = Alignment.CenterVertically,
         ) {
-          Icon(
-            imageVector = Icons.Filled.Close,
-            contentDescription = "Remove from continue watching",
-            tint = Color.White,
-            modifier = Modifier.size(15.dp),
-          )
+          IconButton(
+            onClick = onMarkWatched,
+            modifier =
+              Modifier.size(32.dp)
+                .minimumInteractiveComponentSize()
+                .testTag("continue_watching_watched_${entry.movieId}"),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Done,
+              contentDescription = "Mark watched",
+              tint = Color.White,
+              modifier = Modifier.size(16.dp),
+            )
+          }
+          IconButton(
+            onClick = onRemove,
+            modifier = Modifier.size(32.dp).minimumInteractiveComponentSize(),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Close,
+              contentDescription = "Remove from continue watching",
+              tint = Color.White,
+              modifier = Modifier.size(15.dp),
+            )
+          }
         }
       }
       LinearProgressIndicator(

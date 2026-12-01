@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.model.Movie
 import com.example.data.remote.MovieCatalogRepository
 import com.example.data.remote.moviebox.MovieBoxSuggestion
+import com.example.data.settings.AppSettingsRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -20,13 +21,31 @@ enum class MovieSortOption(val label: String) {
   RUNTIME("Shortest"),
 }
 
+enum class SearchMediaTypeFilter(val label: String) {
+  ALL("All Types"),
+  MOVIES("Movies"),
+  SERIES("Series"),
+  ANIME("Anime"),
+}
+
+enum class SearchYearFilter(val label: String) {
+  ALL("Any Year"),
+  RECENT_2020S("2020s"),
+  DECADE_2010S("2010s"),
+  CLASSIC("Classic"),
+}
+
 data class SearchUiState(
   val query: String = "",
   val selectedGenre: String = "All",
   val sortOption: MovieSortOption = MovieSortOption.FEATURED,
+  val mediaTypeFilter: SearchMediaTypeFilter = SearchMediaTypeFilter.ALL,
+  val yearFilter: SearchYearFilter = SearchYearFilter.ALL,
+  val minRating: Float = 0f,
   val isLoading: Boolean = false,
   val results: List<Movie> = emptyList(),
   val suggestions: List<MovieBoxSuggestion> = emptyList(),
+  val recentSearches: List<String> = emptyList(),
   val trendingKeywords: List<String> =
     listOf("Avatar", "Breaking Bad", "Anime", "Oppenheimer", "Sci-Fi", "Action"),
   val isOfflineFallback: Boolean = false,
@@ -34,15 +53,28 @@ data class SearchUiState(
 
 class SearchViewModel(
   private val catalogRepository: MovieCatalogRepository,
+  private val settingsRepository: AppSettingsRepository? = null,
 ) : ViewModel() {
 
-  private val _uiState = MutableStateFlow(SearchUiState())
+  private val _uiState =
+    MutableStateFlow(
+      SearchUiState(
+        recentSearches = settingsRepository?.settings?.value?.recentSearches.orEmpty(),
+      )
+    )
   val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
 
   private var searchJob: Job? = null
   private var scanJob: Job? = null
 
   init {
+    settingsRepository?.let { repo ->
+      viewModelScope.launch {
+        repo.settings.collect { appSettings ->
+          _uiState.update { it.copy(recentSearches = appSettings.recentSearches) }
+        }
+      }
+    }
     viewModelScope.launch {
       val trendingDeferred = async { catalogRepository.getTrendingKeywords() }
       executeSearch("")
@@ -66,7 +98,7 @@ class SearchViewModel(
     searchJob?.cancel()
     searchJob =
       viewModelScope.launch {
-        delay(320L)
+        delay(300L)
         executeSearch(newQuery)
       }
   }
@@ -75,6 +107,9 @@ class SearchViewModel(
     val currentQuery = _uiState.value.query
     searchJob?.cancel()
     _uiState.update { it.copy(selectedGenre = "All") }
+    if (currentQuery.trim().length >= 2) {
+      settingsRepository?.addRecentSearch(currentQuery)
+    }
     searchJob = viewModelScope.launch { executeSearch(currentQuery) }
   }
 
@@ -86,7 +121,18 @@ class SearchViewModel(
         selectedGenre = "All",
       )
     }
+    if (keyword.trim().length >= 2) {
+      settingsRepository?.addRecentSearch(keyword)
+    }
     searchJob = viewModelScope.launch { executeSearch(keyword) }
+  }
+
+  fun removeRecentSearch(query: String) {
+    settingsRepository?.removeRecentSearch(query)
+  }
+
+  fun clearRecentSearches() {
+    settingsRepository?.clearRecentSearches()
   }
 
   fun selectGenre(genre: String) {
@@ -95,6 +141,30 @@ class SearchViewModel(
 
   fun selectSortOption(option: MovieSortOption) {
     _uiState.update { it.copy(sortOption = option) }
+  }
+
+  fun selectMediaTypeFilter(filter: SearchMediaTypeFilter) {
+    _uiState.update { it.copy(mediaTypeFilter = filter) }
+  }
+
+  fun selectYearFilter(filter: SearchYearFilter) {
+    _uiState.update { it.copy(yearFilter = filter) }
+  }
+
+  fun selectMinRating(minRating: Float) {
+    _uiState.update { it.copy(minRating = minRating) }
+  }
+
+  fun resetAllFilters() {
+    _uiState.update {
+      it.copy(
+        selectedGenre = "All",
+        sortOption = MovieSortOption.FEATURED,
+        mediaTypeFilter = SearchMediaTypeFilter.ALL,
+        yearFilter = SearchYearFilter.ALL,
+        minRating = 0f,
+      )
+    }
   }
 
   private suspend fun executeSearch(query: String) {

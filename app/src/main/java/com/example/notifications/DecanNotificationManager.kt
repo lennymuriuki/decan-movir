@@ -318,9 +318,11 @@ object DecanNotificationManager {
       val appLogoBmp = loadAppLogoBitmap(appCtx)
       val posterBmp = if (!imageUrl.isNullOrBlank()) fetchBitmap(imageUrl) else null
 
+      val safeExternal =
+        externalUrl?.takeIf { com.example.util.UrlValidator.isAllowedGitHubUpdateUrl(it) }
       val intent =
-        if (!externalUrl.isNullOrBlank() && targetTab == null && targetMovieId == null) {
-          Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl))
+        if (safeExternal != null && targetTab == null && targetMovieId == null) {
+          Intent(Intent.ACTION_VIEW, Uri.parse(safeExternal))
         } else {
           Intent(appCtx, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP

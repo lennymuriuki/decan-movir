@@ -20,8 +20,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MovieFilter
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -31,11 +33,14 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -53,7 +58,9 @@ import com.example.data.remote.moviebox.MovieBoxSuggestion
 import com.example.ui.components.CinemaCompactGridSkeleton
 import com.example.ui.components.MoviePosterCard
 import com.example.ui.viewmodel.MovieSortOption
+import com.example.ui.viewmodel.SearchMediaTypeFilter
 import com.example.ui.viewmodel.SearchUiState
+import com.example.ui.viewmodel.SearchYearFilter
 
 @Composable
 fun SearchScreen(
@@ -71,6 +78,12 @@ fun SearchScreen(
     onQueryChange(it)
     onSubmitSearch()
   },
+  onSelectMediaType: (SearchMediaTypeFilter) -> Unit = {},
+  onSelectYearFilter: (SearchYearFilter) -> Unit = {},
+  onSelectMinRating: (Float) -> Unit = {},
+  onRemoveRecentSearch: (String) -> Unit = {},
+  onClearRecentSearches: () -> Unit = {},
+  onResetAllFilters: () -> Unit = {},
 ) {
   val keyboardController = LocalSoftwareKeyboardController.current
   val focusManager = LocalFocusManager.current
@@ -88,23 +101,62 @@ fun SearchScreen(
     }
 
   val displayedMovies =
-    remember(uiState.results, uiState.selectedGenre, uiState.sortOption) {
-      val genreFiltered =
-        if (uiState.selectedGenre == "All") uiState.results
-        else uiState.results.filter { it.genre.contains(uiState.selectedGenre, ignoreCase = true) }
+    remember(
+      uiState.results,
+      uiState.selectedGenre,
+      uiState.sortOption,
+      uiState.mediaTypeFilter,
+      uiState.yearFilter,
+      uiState.minRating,
+    ) {
+      val filtered =
+        uiState.results.filter { movie ->
+          val genreOk =
+            uiState.selectedGenre == "All" ||
+              movie.genre.contains(uiState.selectedGenre, ignoreCase = true)
+          val mediaOk =
+            when (uiState.mediaTypeFilter) {
+              SearchMediaTypeFilter.ALL -> true
+              SearchMediaTypeFilter.MOVIES ->
+                !movie.mediaType.equals("Series", ignoreCase = true) &&
+                  !movie.mediaType.equals("Anime", ignoreCase = true)
+              SearchMediaTypeFilter.SERIES -> movie.mediaType.equals("Series", ignoreCase = true)
+              SearchMediaTypeFilter.ANIME ->
+                movie.mediaType.equals("Anime", ignoreCase = true) ||
+                  movie.genre.contains("Anime", ignoreCase = true)
+            }
+          val yearInt = movie.releaseYear.take(4).toIntOrNull()
+          val yearOk =
+            when (uiState.yearFilter) {
+              SearchYearFilter.ALL -> true
+              SearchYearFilter.RECENT_2020S -> yearInt != null && yearInt >= 2020
+              SearchYearFilter.DECADE_2010S -> yearInt != null && yearInt in 2010..2019
+              SearchYearFilter.CLASSIC -> yearInt != null && yearInt < 2010
+            }
+          val ratingVal = movie.imdbRating?.toFloatOrNull() ?: 0f
+          val ratingOk = uiState.minRating <= 0f || ratingVal >= uiState.minRating
+          genreOk && mediaOk && yearOk && ratingOk
+        }
 
       when (uiState.sortOption) {
-        MovieSortOption.FEATURED -> genreFiltered
-        MovieSortOption.NEWEST -> genreFiltered.sortedByDescending { it.releaseYear }
+        MovieSortOption.FEATURED -> filtered
+        MovieSortOption.NEWEST -> filtered.sortedByDescending { it.releaseYear }
         MovieSortOption.RUNTIME ->
-          genreFiltered.sortedBy { if (it.runtimeMinutes > 0) it.runtimeMinutes else Int.MAX_VALUE }
+          filtered.sortedBy { if (it.runtimeMinutes > 0) it.runtimeMinutes else Int.MAX_VALUE }
       }
     }
+
+  val hasAnyFilterActive =
+    uiState.query.isNotBlank() ||
+      uiState.selectedGenre != "All" ||
+      uiState.mediaTypeFilter != SearchMediaTypeFilter.ALL ||
+      uiState.yearFilter != SearchYearFilter.ALL ||
+      uiState.minRating > 0f
 
   Column(modifier = modifier.fillMaxSize().padding(top = 10.dp)) {
     Column(
       modifier = Modifier.padding(horizontal = 20.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       Text(
         text = "Explore Catalog",
@@ -124,7 +176,7 @@ fun SearchScreen(
           leadingIcon = {
             IconButton(
               onClick = { triggerSearch() },
-              modifier = Modifier.testTag("search_leading_button"),
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("search_leading_button"),
             ) {
               Icon(
                 imageVector = Icons.Filled.Search,
@@ -137,7 +189,7 @@ fun SearchScreen(
             if (uiState.query.isNotEmpty()) {
               IconButton(
                 onClick = { onQueryChange("") },
-                modifier = Modifier.testTag("search_clear_button"),
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("search_clear_button"),
               ) {
                 Icon(imageVector = Icons.Filled.Close, contentDescription = "Clear search")
               }
@@ -165,7 +217,7 @@ fun SearchScreen(
               contentColor = MaterialTheme.colorScheme.onPrimary,
             ),
           shape = MaterialTheme.shapes.large,
-          modifier = Modifier.size(54.dp).testTag("search_submit_button"),
+          modifier = Modifier.size(54.dp).minimumInteractiveComponentSize().testTag("search_submit_button"),
         ) {
           Icon(
             imageVector = Icons.Filled.Search,
@@ -192,35 +244,86 @@ fun SearchScreen(
             )
           }
         }
-      } else if (uiState.query.isBlank() && uiState.trendingKeywords.isNotEmpty()) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          items(uiState.trendingKeywords, key = { it }) { keyword ->
-            AssistChip(
-              onClick = {
-                keyboardController?.hide()
-                focusManager.clearFocus()
-                onSubmitKeyword(keyword)
-              },
-              leadingIcon = {
-                Icon(
-                  imageVector = Icons.Filled.TrendingUp,
-                  contentDescription = null,
-                  modifier = Modifier.size(16.dp),
-                  tint = MaterialTheme.colorScheme.primary,
-                )
-              },
-              label = { Text(keyword, style = MaterialTheme.typography.labelMedium) },
-              modifier = Modifier.testTag("trending_keyword_$keyword"),
+      } else if (uiState.query.isBlank()) {
+        if (uiState.recentSearches.isNotEmpty()) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "Recent Searches",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            TextButton(
+              onClick = onClearRecentSearches,
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("clear_recent_searches_button"),
+            ) {
+              Text("Clear", style = MaterialTheme.typography.labelMedium)
+            }
+          }
+          LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(uiState.recentSearches, key = { "recent_$it" }) { recentQuery ->
+              AssistChip(
+                onClick = {
+                  keyboardController?.hide()
+                  focusManager.clearFocus()
+                  onSubmitKeyword(recentQuery)
+                },
+                leadingIcon = {
+                  Icon(
+                    imageVector = Icons.Filled.History,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                  )
+                },
+                trailingIcon = {
+                  IconButton(
+                    onClick = { onRemoveRecentSearch(recentQuery) },
+                    modifier = Modifier.size(20.dp),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.Close,
+                      contentDescription = "Remove recent search",
+                      modifier = Modifier.size(14.dp),
+                    )
+                  }
+                },
+                label = { Text(recentQuery, style = MaterialTheme.typography.labelMedium) },
+                modifier = Modifier.testTag("recent_search_chip_$recentQuery"),
+              )
+            }
+          }
+        }
+        if (uiState.trendingKeywords.isNotEmpty()) {
+          LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(uiState.trendingKeywords, key = { it }) { keyword ->
+              AssistChip(
+                onClick = {
+                  keyboardController?.hide()
+                  focusManager.clearFocus()
+                  onSubmitKeyword(keyword)
+                },
+                leadingIcon = {
+                  Icon(
+                    imageVector = Icons.Filled.TrendingUp,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                  )
+                },
+                label = { Text(keyword, style = MaterialTheme.typography.labelMedium) },
+                modifier = Modifier.testTag("trending_keyword_$keyword"),
+              )
+            }
           }
         }
       }
 
-      Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        MovieSortOption.entries.forEach { option ->
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(MovieSortOption.entries, key = { it.name }) { option ->
           FilterChip(
             selected = uiState.sortOption == option,
             onClick = { onSelectSort(option) },
@@ -230,6 +333,44 @@ fun SearchScreen(
                 selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                 selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
               ),
+          )
+        }
+      }
+
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(SearchMediaTypeFilter.entries, key = { it.name }) { mediaType ->
+          FilterChip(
+            selected = uiState.mediaTypeFilter == mediaType,
+            onClick = { onSelectMediaType(mediaType) },
+            label = { Text(mediaType.label, style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier.testTag("search_media_filter_${mediaType.name}"),
+          )
+        }
+        items(SearchYearFilter.entries.filter { it != SearchYearFilter.ALL }, key = { it.name }) { yr ->
+          FilterChip(
+            selected = uiState.yearFilter == yr,
+            onClick = {
+              onSelectYearFilter(if (uiState.yearFilter == yr) SearchYearFilter.ALL else yr)
+            },
+            label = { Text(yr.label, style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier.testTag("search_year_filter_${yr.name}"),
+          )
+        }
+        items(listOf(7.0f to "7.0+", 8.0f to "8.0+"), key = { it.second }) { (threshold, label) ->
+          FilterChip(
+            selected = uiState.minRating == threshold,
+            onClick = {
+              onSelectMinRating(if (uiState.minRating == threshold) 0f else threshold)
+            },
+            leadingIcon = {
+              Icon(
+                imageVector = Icons.Filled.Star,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+              )
+            },
+            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier.testTag("search_rating_filter_$label"),
           )
         }
       }
@@ -254,7 +395,7 @@ fun SearchScreen(
     }
 
     if (uiState.isLoading) {
-      androidx.compose.material3.LinearProgressIndicator(
+      LinearProgressIndicator(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
       )
     }
@@ -293,13 +434,13 @@ fun SearchScreen(
                 onClick = { triggerSearch() },
                 modifier = Modifier.height(48.dp),
               ) { Text("Search Again") }
-              if (uiState.query.isNotBlank() || uiState.selectedGenre != "All") {
+              if (hasAnyFilterActive) {
                 OutlinedButton(
                   onClick = {
-                    onSelectGenre("All")
+                    onResetAllFilters()
                     onQueryChange("")
                   },
-                  modifier = Modifier.height(48.dp),
+                  modifier = Modifier.height(48.dp).testTag("search_reset_filters_button"),
                 ) { Text("Reset") }
               }
             }

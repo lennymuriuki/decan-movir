@@ -236,6 +236,38 @@ class PlaybackProgressStore(context: Context) {
     _items.value = next
   }
 
+  fun markAsWatched(
+    movieId: String,
+    title: String = "",
+    season: Int = 0,
+    episode: Int = 0,
+    localUri: String = "",
+  ) {
+    val existing = _items.value.firstOrNull { it.movieId == movieId }
+    removeProgress(movieId)
+    if (season > 0 && episode > 0) {
+      episodePositions.remove(episodeKey(movieId, season, episode))
+      writeEpisodePositions(episodePositions)
+    }
+    val finishedDur = existing?.durationMs?.takeIf { it > 10_000L } ?: 100_000L
+    recordDownloadWatchProgress(
+      movieId = movieId,
+      title = title.ifBlank { existing?.title.orEmpty() },
+      season = season,
+      episode = episode,
+      positionMs = finishedDur,
+      durationMs = finishedDur,
+      localUri = localUri.ifBlank { existing?.localUri.orEmpty() },
+    )
+  }
+
+  fun clearAllUserProgress() {
+    episodePositions.clear()
+    _items.value = emptyList()
+    _downloadProgressMap.value = emptyMap()
+    prefs.edit().clear().apply()
+  }
+
   fun clearDownloadWatchProgress(
     movieId: String = "",
     season: Int = 0,

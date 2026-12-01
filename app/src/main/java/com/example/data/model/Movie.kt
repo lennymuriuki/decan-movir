@@ -29,9 +29,29 @@ data class Movie(
   val rankPosition: Int? = null,
 ) {
   companion object {
-    fun sanitizeId(raw: String): String {
+    fun legacySanitizeId(raw: String): String {
       val cleaned = raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
       return cleaned.ifBlank { "movie_unknown" }.take(120)
+    }
+
+    fun sanitizeId(raw: String): String {
+      val cleaned = raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+      val wasBlank = cleaned.isBlank()
+      val base = if (wasBlank) "movie" else cleaned
+      val modifiedOrTruncated = wasBlank || cleaned != raw || base.length > 120
+      if (!modifiedOrTruncated) return base
+      val hashSuffix =
+        runCatching {
+          val digest =
+            java.security.MessageDigest.getInstance("SHA-256")
+              .digest(raw.toByteArray(Charsets.UTF_8))
+          digest.take(4).joinToString("") { b ->
+            java.lang.String.format(java.util.Locale.US, "%02x", b)
+          }
+        }.getOrElse { raw.hashCode().toUInt().toString(16) }
+      val maxPrefixLen = (120 - hashSuffix.length - 1).coerceAtLeast(1)
+      val prefix = base.take(maxPrefixLen).trimEnd('_').ifBlank { "m" }
+      return "${prefix}_$hashSuffix"
     }
   }
 }

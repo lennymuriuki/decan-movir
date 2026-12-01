@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.DramaEpisodeItem
 import com.example.data.remote.moviebox.MovieBoxDub
 import com.example.data.remote.moviebox.MovieBoxSeason
+import java.util.Locale
 
 @Immutable
 data class DramaPlayerUiState(
@@ -100,12 +101,16 @@ data class DramaPlayerUiState(
   val isInWatchlist: Boolean,
   val ccActive: Boolean,
   val activeCaptionText: String?,
+  val subtitleFontScale: Float = 1.0f,
+  val subtitleTextColorArgb: Long = 0xFFFFFFFFL,
+  val subtitleBgOpacity: Float = 0.65f,
   val currentPositionMs: Long,
   val durationMs: Long,
   val qualityLabel: String?,
   val playbackSpeed: Float,
   val fillScreen: Boolean,
   val canEnterPip: Boolean = true,
+  val canDownloadEpisode: Boolean = true,
 )
 
 @Composable
@@ -406,14 +411,19 @@ fun DramaPlayerOverlay(
         ) {
           if (!state.activeCaptionText.isNullOrBlank()) {
             Surface(
-              color = Color.Black.copy(alpha = 0.78f),
+              color = Color.Black.copy(alpha = state.subtitleBgOpacity.coerceIn(0f, 1f)),
               shape = MaterialTheme.shapes.small,
               modifier = Modifier.align(Alignment.CenterHorizontally),
             ) {
               Text(
                 text = state.activeCaptionText,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = Color.White,
+                style =
+                  MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize =
+                      MaterialTheme.typography.bodyMedium.fontSize * state.subtitleFontScale,
+                  ),
+                color = Color(state.subtitleTextColorArgb),
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
               )
@@ -559,7 +569,12 @@ fun DramaPlayerOverlay(
                 ) {
                   Text(
                     text =
-                      "Next S%02dE%02d".format(state.nextEpisode.season, state.nextEpisode.episode),
+                      String.format(
+                        Locale.US,
+                        "Next S%02dE%02d",
+                        state.nextEpisode.season,
+                        state.nextEpisode.episode,
+                      ),
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = Color.White,
                   )
@@ -593,7 +608,7 @@ fun DramaPlayerOverlay(
     // Closed captions when controls are hidden
     if (!state.controlsVisible && !state.activeCaptionText.isNullOrBlank()) {
       Surface(
-        color = Color.Black.copy(alpha = 0.78f),
+        color = Color.Black.copy(alpha = state.subtitleBgOpacity.coerceIn(0f, 1f)),
         shape = MaterialTheme.shapes.small,
         modifier =
           Modifier.align(Alignment.BottomCenter)
@@ -602,8 +617,12 @@ fun DramaPlayerOverlay(
       ) {
         Text(
           text = state.activeCaptionText,
-          style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-          color = Color.White,
+          style =
+            MaterialTheme.typography.bodyMedium.copy(
+              fontWeight = FontWeight.SemiBold,
+              fontSize = MaterialTheme.typography.bodyMedium.fontSize * state.subtitleFontScale,
+            ),
+          color = Color(state.subtitleTextColorArgb),
           textAlign = TextAlign.Center,
           modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
         )
@@ -665,6 +684,7 @@ fun DramaMoreOptionsSheet(
   onLockControls: () -> Unit,
   onOpenStandardTheater: () -> Unit,
   onDismiss: () -> Unit,
+  canDownloadEpisode: Boolean = true,
 ) {
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -743,11 +763,12 @@ fun DramaMoreOptionsSheet(
       ) {
         OutlinedButton(
           onClick = onDownloadEpisode,
+          enabled = canDownloadEpisode,
           modifier = Modifier.weight(1f),
         ) {
           Icon(imageVector = Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
           Spacer(modifier = Modifier.width(6.dp))
-          Text("Download")
+          Text(if (canDownloadEpisode) "Download" else "Stream-only")
         }
         OutlinedButton(
           onClick = onLockControls,

@@ -1,9 +1,6 @@
 package com.example.ui.components
 
-import android.content.Intent
-import android.media.MediaPlayer
-import android.net.Uri
-import android.widget.VideoView
+import androidx.annotation.OptIn
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
@@ -71,12 +68,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.example.R
 import com.example.data.model.Movie
 import com.example.data.model.SavedMovieEntry
 import com.example.data.model.WatchStatus
+import com.example.util.UrlValidator
 
 @Composable
 fun MoviePosterImage(
@@ -132,12 +140,13 @@ fun MoviePosterCard(
   onToggleWatchlist: () -> Unit,
   rankOverride: Int? = null,
   compact: Boolean = false,
+  reducedMotion: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
   val pressScale by animateFloatAsState(
-    targetValue = if (isPressed) 0.96f else 1f,
+    targetValue = if (isPressed && !reducedMotion) 0.96f else 1f,
     label = "card_press_scale",
   )
 
@@ -547,6 +556,7 @@ fun StarRatingBar(
   }
 }
 
+@OptIn(UnstableApi::class)
 @Composable
 fun TrailerVideoPlayer(
   previewUrl: String,
@@ -561,14 +571,47 @@ fun TrailerVideoPlayer(
   var isMuted by remember(previewUrl) { mutableStateOf(false) }
   var isBuffering by remember(previewUrl) { mutableStateOf(autoPlay) }
   var hasError by remember(previewUrl) { mutableStateOf(false) }
-  var videoViewRef by remember(previewUrl) { mutableStateOf<VideoView?>(null) }
-  var mediaPlayerRef by remember(previewUrl) { mutableStateOf<MediaPlayer?>(null) }
 
-  DisposableEffect(previewUrl) {
+  val exoPlayer = remember(previewUrl, headers) {
+    val httpFactory =
+      DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).apply {
+        if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
+      }
+    val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+    ExoPlayer.Builder(context)
+      .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+      .build()
+      .apply {
+        repeatMode = Player.REPEAT_MODE_ONE
+        playWhenReady = autoPlay
+        volume = if (isMuted) 0f else 1f
+        setMediaItem(MediaItem.fromUri(previewUrl))
+        prepare()
+      }
+  }
+
+  DisposableEffect(exoPlayer) {
+    val listener =
+      object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+          isBuffering = playbackState == Player.STATE_BUFFERING
+        }
+
+        override fun onIsPlayingChanged(playing: Boolean) {
+          isPlaying = playing
+          if (playing) isBuffering = false
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+          isBuffering = false
+          isPlaying = false
+          hasError = true
+        }
+      }
+    exoPlayer.addListener(listener)
     onDispose {
-      runCatching { videoViewRef?.stopPlayback() }
-      mediaPlayerRef = null
-      videoViewRef = null
+      exoPlayer.removeListener(listener)
+      exoPlayer.release()
     }
   }
 
@@ -598,12 +641,9 @@ fun TrailerVideoPlayer(
           )
         }
         IconButton(
-          onClick = {
-            runCatching {
-              context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(previewUrl)))
-            }
-          },
-          modifier = Modifier.testTag("open_external_trailer_button"),
+          onClick = { UrlValidator.openExternalUrl(context, previewUrl) },
+          modifier =
+            Modifier.minimumInteractiveComponentSize().testTag("open_external_trailer_button"),
         ) {
           Icon(
             imageVector = Icons.AutoMirrored.Filled.OpenInNew,
@@ -624,53 +664,16 @@ fun TrailerVideoPlayer(
         if (!hasError) {
           AndroidView(
             factory = { ctx ->
-              VideoView(ctx).apply {
-                tag = previewUrl
-                val uri = Uri.parse(previewUrl)
-                if (headers.isNotEmpty()) {
-                  setVideoURI(uri, headers)
-                } else {
-                  setVideoURI(uri)
-                }
-                setOnPreparedListener { mp ->
-                  mediaPlayerRef = mp
-                  isBuffering = false
-                  mp.isLooping = true
-                  val vol = if (isMuted) 0f else 1f
-                  mp.setVolume(vol, vol)
-                  if (isPlaying) {
-                    start()
-                  }
-                }
-                setOnErrorListener { _, _, _ ->
-                  isBuffering = false
-                  isPlaying = false
-                  hasError = true
-                  true
-                }
-                setOnInfoListener { _, what, _ ->
-                  when (what) {
-                    MediaPlayer.MEDIA_INFO_BUFFERING_START -> isBuffering = true
-                    MediaPlayer.MEDIA_INFO_BUFFERING_END,
-                    MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> isBuffering = false
-                  }
-                  false
-                }
-                videoViewRef = this
+              PlayerView(ctx).apply {
+                useController = false
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                player = exoPlayer
               }
             },
             update = { view ->
-              if (view.tag != previewUrl) {
-                view.tag = previewUrl
-                val uri = Uri.parse(previewUrl)
-                if (headers.isNotEmpty()) {
-                  view.setVideoURI(uri, headers)
-                } else {
-                  view.setVideoURI(uri)
-                }
-                if (autoPlay) {
-                  view.start()
-                }
+              if (view.player !== exoPlayer) {
+                view.player = exoPlayer
               }
             },
             modifier = Modifier.fillMaxSize(),
@@ -696,11 +699,7 @@ fun TrailerVideoPlayer(
               color = Color.White,
             )
             OutlinedButton(
-              onClick = {
-                runCatching {
-                  context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(previewUrl)))
-                }
-              }
+              onClick = { UrlValidator.openExternalUrl(context, previewUrl) }
             ) {
               Text("Open Externally")
             }
@@ -713,16 +712,12 @@ fun TrailerVideoPlayer(
           ) {
             FilledTonalIconButton(
               onClick = {
-                val vv = videoViewRef
-                if (vv != null) {
-                  if (isPlaying) {
-                    vv.pause()
-                    isPlaying = false
-                  } else {
-                    isBuffering = mediaPlayerRef == null
-                    vv.start()
-                    isPlaying = true
-                  }
+                if (exoPlayer.isPlaying) {
+                  exoPlayer.pause()
+                  isPlaying = false
+                } else {
+                  exoPlayer.play()
+                  isPlaying = true
                 }
               },
               colors =
@@ -730,7 +725,7 @@ fun TrailerVideoPlayer(
                   containerColor = MaterialTheme.colorScheme.primary,
                   contentColor = MaterialTheme.colorScheme.onPrimary,
                 ),
-              modifier = Modifier.testTag("trailer_play_button"),
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("trailer_play_button"),
             ) {
               Icon(
                 imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -741,15 +736,14 @@ fun TrailerVideoPlayer(
             FilledTonalIconButton(
               onClick = {
                 isMuted = !isMuted
-                val vol = if (isMuted) 0f else 1f
-                runCatching { mediaPlayerRef?.setVolume(vol, vol) }
+                exoPlayer.volume = if (isMuted) 0f else 1f
               },
               colors =
                 IconButtonDefaults.filledTonalIconButtonColors(
                   containerColor = Color.Black.copy(alpha = 0.65f),
                   contentColor = Color.White,
                 ),
-              modifier = Modifier.testTag("trailer_mute_button"),
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("trailer_mute_button"),
             ) {
               Icon(
                 imageVector =

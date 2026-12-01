@@ -132,12 +132,17 @@ class VerticalDramaPlayerTest {
   }
 
   @Test
-  fun mediaResourceCacheManager_capsAdaptiveCacheWithin40MbTarget() {
+  fun mediaResourceCacheManager_capsAdaptiveCacheAndComputesSplitAndMemoryBudget() {
     val context = ApplicationProvider.getApplicationContext<Context>()
+    val defaultMaxBytes = MediaResourceCacheManager.DEFAULT_CACHE_BUDGET_MB.toLong() * 1024L * 1024L
     val budget = MediaResourceCacheManager.computeAdaptiveDiskBudgetBytes(context.cacheDir)
-    assertTrue(budget in 1L..MediaResourceCacheManager.TARGET_TOTAL_MEDIA_CACHE_BYTES)
+    assertTrue(budget in 1L..defaultMaxBytes)
     val zeroFallback = MediaResourceCacheManager.computeAdaptiveDiskBudgetBytes(File("/nonexistent_dir_xyz"))
-    assertTrue(zeroFallback <= MediaResourceCacheManager.TARGET_TOTAL_MEDIA_CACHE_BYTES)
+    assertTrue(zeroFallback <= defaultMaxBytes)
+
+    val (imageBytes, httpBytes) = MediaResourceCacheManager.computeDiskSplitBytes(500L * 1024L * 1024L)
+    assertEquals(400L * 1024L * 1024L, imageBytes)
+    assertEquals(100L * 1024L * 1024L, httpBytes)
   }
 
   @Test

@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -16,6 +17,7 @@ import com.example.data.settings.AppThemeMode
 import com.example.notifications.DecanNotificationManager
 import com.example.ui.navigation.DecanApp
 import com.example.ui.theme.DecanMovieTheme
+import com.example.util.AppCrashLogStore
 
 data class NotificationDeepLink(
   val tab: String? = null,
@@ -28,14 +30,24 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    MediaResourceCacheManager.installCoilImageLoader(applicationContext)
+    AppCrashLogStore.install(applicationContext)
+    val settingsRepo = AppSettingsRepository(applicationContext)
+    MediaResourceCacheManager.installCoilImageLoader(
+      context = applicationContext,
+      budgetMb = settingsRepo.settings.value.cacheBudgetMb,
+    )
     DecanNotificationManager.ensureInitialized(applicationContext)
     consumeDeepLink(intent)
     enableEdgeToEdge()
     setContent {
-      val settingsRepository =
-        remember(applicationContext) { AppSettingsRepository(applicationContext) }
+      val settingsRepository = remember { settingsRepo }
       val appSettings by settingsRepository.settings.collectAsStateWithLifecycle()
+      LaunchedEffect(appSettings.cacheBudgetMb) {
+        MediaResourceCacheManager.installCoilImageLoader(
+          context = applicationContext,
+          budgetMb = appSettings.cacheBudgetMb,
+        )
+      }
       DecanMovieTheme(darkTheme = appSettings.themeMode == AppThemeMode.DARK) {
         DecanApp(
           settingsRepository = settingsRepository,

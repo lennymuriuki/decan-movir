@@ -16,7 +16,8 @@ object SrtParser {
 
   fun parse(rawContent: String): List<SubtitleCue> {
     if (rawContent.isBlank()) return emptyList()
-    val normalized = rawContent.replace("\r\n", "\n").replace("\r", "\n").trim()
+    val strippedBom = rawContent.removePrefix("\uFEFF").replace("\uFEFF", "")
+    val normalized = strippedBom.replace("\r\n", "\n").replace("\r", "\n").trim()
     val blocks = normalized.split(Regex("\n{2,}"))
     val cues = ArrayList<SubtitleCue>(blocks.size)
 
@@ -41,23 +42,68 @@ object SrtParser {
         cues.add(SubtitleCue(startMs = startMs, endMs = endMs, text = captionText))
       }
     }
-    return cues.sortedBy { it.startMs }
+    return cues.sortedWith(compareBy<SubtitleCue> { it.startMs }.thenBy { it.endMs })
   }
 
-  fun findActiveCue(cues: List<SubtitleCue>, positionMs: Long): SubtitleCue? {
-    if (cues.isEmpty()) return null
+  /**
+   * Finds all active cues at [positionMs] (with optional [offsetMs] subtitle timing shift),
+   * supporting overlapping timestamps in sorted order (Fix 22, U7).
+   */
+  fun findActiveCues(
+    cues: List<SubtitleCue>,
+    positionMs: Long,
+    offsetMs: Long = 0L,
+  ): List<SubtitleCue> {
+    if (cues.isEmpty()) return emptyList()
+    val targetMs = positionMs - offsetMs
+    if (targetMs < 0L) return emptyList()
+
+    // Upper bound via binary search: first index with startMs > targetMs
     var low = 0
-    var high = cues.lastIndex
-    while (low <= high) {
+    var high = cues.size
+    while (low < high) {
       val mid = (low + high) ushr 1
-      val cue = cues[mid]
-      when {
-        positionMs < cue.startMs -> high = mid - 1
-        positionMs > cue.endMs -> low = mid + 1
-        else -> return cue
+      if (cues[mid].startMs <= targetMs) {
+        low = mid + 1
+      } else {
+        high = mid
       }
     }
-    return null
+    if (low == 0) return emptyList()
+
+    val active = mutableListOf<SubtitleCue>()
+    for (i in 0 until low) {
+      val cue = cues[i]
+      if (targetMs in cue.startMs..cue.endMs) {
+        active.add(cue)
+      }
+    }
+    return active
+  }
+
+  fun findActiveCueText(
+    cues: List<SubtitleCue>,
+    positionMs: Long,
+    offsetMs: Long = 0L,
+  ): String? {
+    val active = findActiveCues(cues, positionMs, offsetMs)
+    if (active.isEmpty()) return null
+    return active.joinToString("\n") { it.text }.takeIf { it.isNotBlank() }
+  }
+
+  fun findActiveCue(
+    cues: List<SubtitleCue>,
+    positionMs: Long,
+    offsetMs: Long = 0L,
+  ): SubtitleCue? {
+    val active = findActiveCues(cues, positionMs, offsetMs)
+    if (active.isEmpty()) return null
+    if (active.size == 1) return active.first()
+    return SubtitleCue(
+      startMs = active.minOf { it.startMs },
+      endMs = active.maxOf { it.endMs },
+      text = active.joinToString("\n") { it.text },
+    )
   }
 
   private fun parseTimestampMs(token: String): Long {

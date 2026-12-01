@@ -13,6 +13,10 @@ import com.example.BuildConfig
 import com.example.data.remote.GitHubReleaseInfo
 import com.example.data.remote.GitHubUpdateRepository
 import com.example.data.settings.AppSettingsRepository
+import com.example.data.update.ApkInstallVerifier
+import com.example.data.update.ApkVerificationResult
+import com.example.util.AppCrashLogStore
+import com.example.util.UrlValidator
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -137,7 +141,12 @@ class UpdateViewModel(
             )
           }
         }
-        .onFailure {
+        .onFailure { err ->
+          AppCrashLogStore.record(
+            tag = "Updater",
+            level = "WARN",
+            message = "Release check failed: ${err.message ?: err::class.java.simpleName}",
+          )
           if (history.isNotEmpty()) {
             val first = history.first()
             settingsRepository?.markUpdateCheckedNow(nowMs)
@@ -191,6 +200,25 @@ class UpdateViewModel(
     onNotify: (String) -> Unit,
   ) {
     if (_uiState.value.isDownloadingApk) return
+    if (!UrlValidator.isAllowedGitHubUpdateUrl(apkUrl)) {
+      val msg = "Blocked update download from untrusted host."
+      AppCrashLogStore.record("Updater", "WARN", msg)
+      _uiState.update {
+        it.copy(downloadErrorMessage = msg, installStatusMessage = msg)
+      }
+      onNotify(msg)
+      return
+    }
+    if (!GitHubUpdateRepository.isValidSha256Hex(expectedSha256)) {
+      val msg = "Update blocked: missing SHA-256 verification checksum for $versionTag."
+      AppCrashLogStore.record("Updater", "WARN", msg)
+      _uiState.update {
+        it.copy(downloadErrorMessage = msg, installStatusMessage = msg)
+      }
+      onNotify(msg)
+      return
+    }
+
     val appCtx = context.applicationContext
     viewModelScope.launch {
       _uiState.update {
@@ -216,32 +244,31 @@ class UpdateViewModel(
         )
       result
         .onSuccess { file ->
-          val verified = !expectedSha256.isNullOrBlank()
           _uiState.update {
             it.copy(
               isDownloadingApk = false,
               downloadProgress = 1f,
               downloadedApkPath = file.absolutePath,
               downloadedReleaseTag = versionTag,
-              isChecksumVerified = verified,
+              isChecksumVerified = true,
               downloadErrorMessage = null,
-              installStatusMessage =
-                if (verified) "Verified $versionTag package ready to install"
-                else "Update $versionTag downloaded and ready to install",
+              installStatusMessage = "Verified $versionTag package ready to install",
             )
           }
           if (autoLaunchInstaller) {
             launchApkInstaller(context, file, onNotify)
           } else {
-            onNotify("Update $versionTag ready — tap Install Update.")
+            onNotify("Update $versionTag verified & ready — tap Install Update.")
           }
         }
         .onFailure { err ->
           val errText = err.message?.takeIf { it.isNotBlank() } ?: "Download failed"
+          AppCrashLogStore.record("Updater", "ERROR", errText)
           _uiState.update {
             it.copy(
               isDownloadingApk = false,
               downloadProgress = 0f,
+              isChecksumVerified = false,
               downloadErrorMessage = errText,
               installStatusMessage = errText,
             )
@@ -257,12 +284,33 @@ class UpdateViewModel(
         it.copy(
           downloadedApkPath = null,
           downloadedReleaseTag = null,
+          isChecksumVerified = false,
           installStatusMessage = "Update package missing or corrupted — please re-download.",
         )
       }
       onNotify("Update package missing — tap Download Update again.")
       return
     }
+
+    when (val check = ApkInstallVerifier.verifyDownloadedApk(context, apkFile)) {
+      is ApkVerificationResult.Rejected -> {
+        runCatching { apkFile.delete() }
+        AppCrashLogStore.record("Updater", "WARN", check.reason)
+        _uiState.update {
+          it.copy(
+            downloadedApkPath = null,
+            downloadedReleaseTag = null,
+            isChecksumVerified = false,
+            downloadErrorMessage = check.reason,
+            installStatusMessage = check.reason,
+          )
+        }
+        onNotify(check.reason)
+        return
+      }
+      is ApkVerificationResult.Compatible -> Unit
+    }
+
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
       !context.packageManager.canRequestPackageInstalls()
     ) {
@@ -292,7 +340,8 @@ class UpdateViewModel(
           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
       context.startActivity(installIntent)
-    }.onFailure {
+    }.onFailure { err ->
+      AppCrashLogStore.record("Updater", "ERROR", "Installer launch failed: ${err.message}")
       onNotify("Could not open installer — check app permissions.")
     }
   }

@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bookmark
@@ -39,6 +41,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.Movie
 import com.example.data.remote.moviebox.MovieBoxStream
 import com.example.data.remote.moviebox.MovieBoxSubtitle
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -96,14 +100,14 @@ fun PlayerSettingsSheet(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            streams.filter { it.isPlayableDirect }.forEach { st ->
+            streams.forEach { st ->
               val selected = activeStream?.url == st.url
+              val formatTag = if (!st.isPlayableDirect) " • ${st.format}" else ""
+              val sizeTag = if (st.sizeMb > 0) " (${st.sizeMb}MB)" else ""
               FilterChip(
                 selected = selected,
                 onClick = { onSelectStream(st) },
-                label = {
-                  Text("${st.quality}${if (st.sizeMb > 0) " (${st.sizeMb}MB)" else ""}")
-                },
+                label = { Text("${st.quality}$formatTag$sizeTag") },
               )
             }
           }
@@ -186,7 +190,7 @@ fun PlayerSettingsSheet(
   }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PlayerSubtitlesSheet(
   subtitles: List<MovieBoxSubtitle>,
@@ -195,13 +199,25 @@ fun PlayerSubtitlesSheet(
   onSelectSubtitle: (MovieBoxSubtitle) -> Unit,
   onDownloadSubtitle: (MovieBoxSubtitle) -> Unit,
   onDismiss: () -> Unit,
+  subtitleOffsetMs: Long = 0L,
+  subtitleFontScale: Float = 1.0f,
+  subtitleTextColorArgb: Long = 0xFFFFFFFFL,
+  subtitleBgOpacity: Float = 0.65f,
+  onOffsetChange: ((Long) -> Unit)? = null,
+  onFontScaleChange: ((Float) -> Unit)? = null,
+  onTextColorChange: ((Long) -> Unit)? = null,
+  onBgOpacityChange: ((Float) -> Unit)? = null,
 ) {
   ModalBottomSheet(
     onDismissRequest = onDismiss,
     containerColor = MaterialTheme.colorScheme.surface,
   ) {
     Column(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp),
+      modifier =
+        Modifier.fillMaxWidth()
+          .verticalScroll(rememberScrollState())
+          .padding(horizontal = 20.dp)
+          .padding(bottom = 28.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       Text(
@@ -253,13 +269,16 @@ fun PlayerSubtitlesSheet(
             Column(modifier = Modifier.weight(1f)) {
               Text(sub.language, style = MaterialTheme.typography.titleSmall)
               Text(
-                text = sub.code.uppercase().ifBlank { "SRT" },
+                text = sub.code.uppercase(Locale.US).ifBlank { "SRT" },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-              IconButton(onClick = { onDownloadSubtitle(sub) }) {
+              IconButton(
+                onClick = { onDownloadSubtitle(sub) },
+                modifier = Modifier.minimumInteractiveComponentSize(),
+              ) {
                 Icon(imageVector = Icons.Filled.Download, contentDescription = "Download subtitle")
               }
               if (selected) {
@@ -280,6 +299,111 @@ fun PlayerSubtitlesSheet(
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+      }
+
+      if (
+        onOffsetChange != null ||
+          onFontScaleChange != null ||
+          onTextColorChange != null ||
+          onBgOpacityChange != null
+      ) {
+        HorizontalDivider(
+          color = MaterialTheme.colorScheme.outlineVariant,
+          modifier = Modifier.padding(vertical = 4.dp),
+        )
+        Text(
+          text = "Caption Timing & Style",
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+
+        if (onOffsetChange != null) {
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val offsetSecLabel = String.format(Locale.US, "%+.1fs", subtitleOffsetMs / 1000.0)
+            Text(
+              text = "Sync Offset ($offsetSecLabel)",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              FilterChip(
+                selected = false,
+                onClick = { onOffsetChange((subtitleOffsetMs - 500L).coerceIn(-15_000L, 15_000L)) },
+                label = { Text("-0.5s") },
+                modifier = Modifier.testTag("subtitle_offset_minus"),
+              )
+              FilterChip(
+                selected = subtitleOffsetMs == 0L,
+                onClick = { onOffsetChange(0L) },
+                label = { Text("Reset (0.0s)") },
+                modifier = Modifier.testTag("subtitle_offset_reset"),
+              )
+              FilterChip(
+                selected = false,
+                onClick = { onOffsetChange((subtitleOffsetMs + 500L).coerceIn(-15_000L, 15_000L)) },
+                label = { Text("+0.5s") },
+                modifier = Modifier.testTag("subtitle_offset_plus"),
+              )
+            }
+          }
+        }
+
+        if (onFontScaleChange != null) {
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+              text = "Caption Size",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              listOf(0.85f to "Small", 1.0f to "Default", 1.25f to "Large", 1.5f to "XL").forEach { (scale, label) ->
+                FilterChip(
+                  selected = kotlin.math.abs(subtitleFontScale - scale) < 0.05f,
+                  onClick = { onFontScaleChange(scale) },
+                  label = { Text(label) },
+                )
+              }
+            }
+          }
+        }
+
+        if (onTextColorChange != null) {
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+              text = "Caption Color",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              listOf(0xFFFFFFFFL to "White", 0xFFFFD54FL to "Gold", 0xFF80DEEAL to "Cyan").forEach { (argb, label) ->
+                FilterChip(
+                  selected = subtitleTextColorArgb == argb,
+                  onClick = { onTextColorChange(argb) },
+                  label = { Text(label) },
+                )
+              }
+            }
+          }
+        }
+
+        if (onBgOpacityChange != null) {
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+              text = "Background Box",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              listOf(0f to "None", 0.5f to "Soft", 0.78f to "High Contrast").forEach { (op, label) ->
+                FilterChip(
+                  selected = kotlin.math.abs(subtitleBgOpacity - op) < 0.05f,
+                  onClick = { onBgOpacityChange(op) },
+                  label = { Text(label) },
+                )
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -364,7 +488,11 @@ fun PlayerRecommendationPosterCard(
               contentColor =
                 if (isSaved) MaterialTheme.colorScheme.onPrimary else Color.White,
             ),
-          modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(34.dp),
+          modifier =
+            Modifier.align(Alignment.TopEnd)
+              .padding(6.dp)
+              .size(34.dp)
+              .minimumInteractiveComponentSize(),
         ) {
           Icon(
             imageVector = if (isSaved) Icons.Filled.Bookmark else Icons.Filled.BookmarkAdd,

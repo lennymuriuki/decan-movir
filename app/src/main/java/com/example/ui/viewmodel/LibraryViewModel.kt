@@ -3,11 +3,16 @@ package com.example.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.backup.BackupPayload
+import com.example.data.backup.BackupExportImportManager
 import com.example.data.firebase.MovieLibraryRepository
 import com.example.data.model.Movie
 import com.example.data.model.SavedMovieEntry
 import com.example.data.model.UserProfile
 import com.example.data.model.WatchStatus
+import com.example.data.settings.AppSettingsRepository
+import com.example.data.settings.PlaybackProgressStore
+import com.example.util.AppCrashLogStore
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -55,7 +60,15 @@ class LibraryViewModel(
       .map<com.example.data.firebase.MyWatchlistSnapshot, LibraryUiState> { snap ->
         _isSyncPending.value = snap.hasPendingWrites
         val sorted = snap.entries.sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
-        LibraryUiState.Success(sorted)
+        val snapErr = snap.errorMessage
+        if (!snapErr.isNullOrBlank() && sorted.isEmpty()) {
+          LibraryUiState.Error(snapErr)
+        } else {
+          if (!snapErr.isNullOrBlank()) {
+            _actionMessage.value = snapErr
+          }
+          LibraryUiState.Success(sorted)
+        }
       }
       .catch { error ->
         val firestoreError =
@@ -65,6 +78,7 @@ class LibraryViewModel(
         if (firestoreError == null && error is CancellationException) throw error
         val rootError = firestoreError ?: error
         Log.w(TAG, "Error observing My Watchlist", rootError)
+        AppCrashLogStore.record("LibraryVM", "ERROR", rootError.message ?: "Watchlist stream error")
         emit(LibraryUiState.Error(rootError.message ?: "Failed to load My Watchlist"))
       }
       .stateIn(
@@ -151,6 +165,34 @@ class LibraryViewModel(
         onImported()
         _actionMessage.value = "Synced ${guestEntries.size} saved title(s) to My Watchlist"
       }
+    }
+  }
+
+  fun restoreBackup(
+    payload: BackupPayload,
+    settingsRepo: AppSettingsRepository,
+    progressStore: PlaybackProgressStore,
+  ) {
+    viewModelScope.launch {
+      _isSaving.value = true
+      val summary =
+        BackupExportImportManager.restoreBackup(
+          payload = payload,
+          settingsRepo = settingsRepo,
+          progressStore = progressStore,
+          saveLibraryEntry = { entry ->
+            libraryRepository.saveOrUpdateLibraryEntry(
+              movie = entry.toMovie(),
+              watchStatus = entry.watchStatusEnum(),
+              favorite = entry.favorite,
+              personalRating = entry.personalRating.toInt(),
+              personalNote = entry.personalNote,
+            )
+          },
+        )
+      _isSaving.value = false
+      _actionMessage.value =
+        "Restored ${summary.restoredLibraryItems} watchlist item(s) & ${summary.restoredProgressItems} progress item(s)"
     }
   }
 

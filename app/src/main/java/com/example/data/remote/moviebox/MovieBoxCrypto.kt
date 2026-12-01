@@ -1,12 +1,13 @@
 package com.example.data.remote.moviebox
 
 import java.net.URI
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Locale
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 import org.json.JSONObject
 
 object MovieBoxCrypto {
@@ -39,13 +40,13 @@ object MovieBoxCrypto {
 
   fun md5Hex(data: ByteArray): String {
     val digest = MessageDigest.getInstance("MD5").digest(data)
-    return digest.joinToString("") { "%02x".format(it) }
+    return digest.joinToString("") { String.format(Locale.US, "%02x", it) }
   }
 
   fun generateDeviceId(): String {
     val bytes = ByteArray(16)
     secureRandom.nextBytes(bytes)
-    return bytes.joinToString("") { "%02x".format(it) }
+    return bytes.joinToString("") { String.format(Locale.US, "%02x", it) }
   }
 
   fun generateXClientToken(timestamp: Long): String {
@@ -117,7 +118,7 @@ object MovieBoxCrypto {
     }
 
     return listOf(
-        method.uppercase(),
+        method.uppercase(Locale.US),
         accept.orEmpty(),
         contentType.orEmpty(),
         bodyLength,

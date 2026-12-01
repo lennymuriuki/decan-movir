@@ -61,6 +61,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -83,6 +84,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import kotlin.math.roundToInt
 
 enum class PlayerHudGestureType {
@@ -104,6 +106,7 @@ data class PlayerOverlayState(
   val canGoPrevious: Boolean,
   val canGoNext: Boolean,
   val canDownload: Boolean,
+  val streamOnlyNoDownload: Boolean = false,
   val ccActive: Boolean,
   val currentPositionMs: Long,
   val durationMs: Long,
@@ -111,6 +114,9 @@ data class PlayerOverlayState(
   val volume: Float,
   val isMuted: Boolean,
   val activeCaptionText: String?,
+  val subtitleFontScale: Float = 1.0f,
+  val subtitleTextColorArgb: Long = 0xFFFFFFFFL,
+  val subtitleBgOpacity: Float = 0.65f,
   val seekFeedbackText: String?,
   val upNextSeconds: Int?,
   val gestureHudType: PlayerHudGestureType?,
@@ -202,7 +208,7 @@ fun PlayerControlsOverlay(
     // Synchronized .srt closed captions
     if (!state.activeCaptionText.isNullOrBlank()) {
       Surface(
-        color = Color.Black.copy(alpha = 0.78f),
+        color = Color.Black.copy(alpha = state.subtitleBgOpacity.coerceIn(0f, 1f)),
         shape = MaterialTheme.shapes.extraSmall,
         modifier =
           Modifier.align(Alignment.BottomCenter)
@@ -214,8 +220,12 @@ fun PlayerControlsOverlay(
       ) {
         Text(
           text = state.activeCaptionText,
-          style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-          color = Color.White,
+          style =
+            MaterialTheme.typography.bodyMedium.copy(
+              fontWeight = FontWeight.SemiBold,
+              fontSize = MaterialTheme.typography.bodyMedium.fontSize * state.subtitleFontScale,
+            ),
+          color = Color(state.subtitleTextColorArgb),
           textAlign = TextAlign.Center,
           modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
         )
@@ -605,7 +615,7 @@ fun PlayerControlsOverlay(
                     onControlInteraction()
                     onToggleMute()
                   },
-                  modifier = Modifier.size(32.dp),
+                  modifier = Modifier.minimumInteractiveComponentSize(),
                 ) {
                   Icon(
                     imageVector = volumeIconFor(state.volume, state.isMuted),
@@ -701,7 +711,7 @@ fun PlayerControlsOverlay(
                   onControlInteraction()
                   showVolumeSlider = !showVolumeSlider
                 },
-                modifier = Modifier.size(40.dp).testTag("player_volume_button"),
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("player_volume_button"),
               ) {
                 Icon(
                   imageVector = volumeIconFor(state.volume, state.isMuted),
@@ -718,7 +728,7 @@ fun PlayerControlsOverlay(
                   onControlInteraction()
                   onOpenSubtitles()
                 },
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.minimumInteractiveComponentSize(),
               ) {
                 Icon(
                   imageVector =
@@ -732,7 +742,7 @@ fun PlayerControlsOverlay(
 
               IconButton(
                 onClick = { onToggleLock(true) },
-                modifier = Modifier.size(40.dp).testTag("player_lock_button"),
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("player_lock_button"),
               ) {
                 Icon(
                   imageVector = Icons.Filled.LockOpen,
@@ -748,13 +758,27 @@ fun PlayerControlsOverlay(
                     onControlInteraction()
                     onOpenDownload()
                   },
-                  modifier = Modifier.size(40.dp).testTag("player_download_button"),
+                  modifier =
+                    Modifier.minimumInteractiveComponentSize().testTag("player_download_button"),
                 ) {
                   Icon(
                     imageVector = Icons.Filled.Download,
                     contentDescription = "Download",
                     tint = Color.White,
                     modifier = Modifier.size(20.dp),
+                  )
+                }
+              } else if (state.streamOnlyNoDownload) {
+                Surface(
+                  color = Color.White.copy(alpha = 0.14f),
+                  shape = MaterialTheme.shapes.extraSmall,
+                  modifier = Modifier.testTag("player_stream_only_badge"),
+                ) {
+                  Text(
+                    text = "Stream-only",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.8f),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                   )
                 }
               }
@@ -764,7 +788,8 @@ fun PlayerControlsOverlay(
                   onControlInteraction()
                   onToggleFullscreen()
                 },
-                modifier = Modifier.size(40.dp).testTag("player_fullscreen_button"),
+                modifier =
+                  Modifier.minimumInteractiveComponentSize().testTag("player_fullscreen_button"),
               ) {
                 Icon(
                   imageVector =
@@ -921,8 +946,8 @@ fun formatPlaybackDuration(ms: Long): String {
   val mins = (totalSec % 3600L) / 60L
   val secs = totalSec % 60L
   return if (hours > 0L) {
-    "%d:%02d:%02d".format(hours, mins, secs)
+    String.format(Locale.US, "%d:%02d:%02d", hours, mins, secs)
   } else {
-    "%02d:%02d".format(mins, secs)
+    String.format(Locale.US, "%02d:%02d", mins, secs)
   }
 }

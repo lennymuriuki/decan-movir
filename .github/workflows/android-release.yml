@@ -9,11 +9,11 @@ on:
       version_tag:
         description: 'Release version tag (e.g. v1.1.0)'
         required: true
-        default: 'v1.0.1'
+        default: 'v1.1.0'
       release_notes:
         description: 'Optional release summary'
         required: false
-        default: 'Decan Movie Android release with Theater Player, batch downloads, notifications, anime, and top rankings.'
+        default: 'Decan Movie Android release with Media3 ExoPlayer, resumable downloads, vertical drama player, and multi-provider catalog.'
       is_prerelease:
         description: 'Mark as pre-release on GitHub'
         required: false
@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   release:
-    name: Build & Publish GitHub Release
+    name: Test, Sign & Publish Android Release
     runs-on: ubuntu-latest
 
     steps:
@@ -45,22 +45,23 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Restore consistent debug keystore
+      - name: Validate & restore debug and release keystores from secrets
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+          if [ -z "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            echo "::error::DEBUG_KEYSTORE_BASE64 secret is required so debug builds keep a deterministic SHA-1."
+            exit 1
           fi
-          if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -alias androiddebugkey \
-              -storepass android \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if [ -z "${SIGNING_KEY_BASE64:-}" ] || [ -z "${STORE_PASSWORD:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "::error::SIGNING_KEY_BASE64, STORE_PASSWORD, and KEY_PASSWORD secrets are required for signed release builds."
+            exit 1
           fi
+          printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
+          printf '%s' "$SIGNING_KEY_BASE64" | base64 -d > my-upload-key.jks
 
       - name: Restore google-services.json from GitHub Secret (optional)
         env:
@@ -74,7 +75,7 @@ jobs:
             fi
           fi
 
-      - name: Resolve version tag and BuildConfig version
+      - name: Resolve version tag and BuildConfig versionCode
         id: meta
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -87,59 +88,58 @@ jobs:
             *) TAG="v${TAG}" ;;
           esac
           CLEAN_VER="${TAG#v}"
-          RUN_NUM="${GITHUB_RUN_NUMBER:-1}"
-          VER_CODE=$((100 + RUN_NUM))
+          BASE_VER="${CLEAN_VER%%-*}"
+          BASE_VER="${BASE_VER%%+*}"
+          IFS='.' read -r MAJOR MINOR PATCH _ <<< "${BASE_VER}"
+          MAJOR=$((10#${MAJOR:-1}))
+          MINOR=$((10#${MINOR:-0}))
+          PATCH=$((10#${PATCH:-0}))
+          RUN_NUM=$((10#${GITHUB_RUN_NUMBER:-1}))
+          VER_CODE=$(( (MAJOR * 10000 + MINOR * 100 + PATCH) * 100 + (RUN_NUM % 100) ))
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version_name=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
 
       - name: Configure environment secrets from GitHub Secrets (optional)
         env:
-          TMDB_ACCESS_TOKEN: ${{ secrets.TMDB_ACCESS_TOKEN }}
+          TMDB_PROXY_BASE_URL: ${{ secrets.TMDB_PROXY_BASE_URL }}
         run: |
-          if [ -n "$TMDB_ACCESS_TOKEN" ]; then
-            printf 'TMDB_ACCESS_TOKEN=%s\n' "$TMDB_ACCESS_TOKEN" > .env
+          : > .env
+          if [ -n "$TMDB_PROXY_BASE_URL" ]; then
+            printf 'TMDB_PROXY_BASE_URL=%s\n' "$TMDB_PROXY_BASE_URL" >> .env
           fi
 
-      - name: Run Unit Tests
+      - name: Run Unit Tests before assembling release
         run: >
           gradle :app:testDebugUnitTest --no-daemon
           -PappVersionName=${{ steps.meta.outputs.version_name }}
           -PappVersionCode=${{ steps.meta.outputs.version_code }}
 
-      - name: Build Debug APK
-        run: >
-          gradle :app:assembleDebug --no-daemon
-          -PappVersionName=${{ steps.meta.outputs.version_name }}
-          -PappVersionCode=${{ steps.meta.outputs.version_code }}
-
-      - name: Prepare Release Artifacts
-        run: |
-          mkdir -p release-assets
-          cp app/build/outputs/apk/debug/app-debug.apk "release-assets/decan-movie-${{ steps.meta.outputs.tag }}-debug.apk"
-
-      - name: Build Signed Release APK & AAB (if signing secret configured)
+      - name: Build Signed Release APK & AAB (R8 Minified)
         env:
-          SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$SIGNING_KEY_BASE64" ]; then
-            printf '%s' "$SIGNING_KEY_BASE64" | base64 -d > "${KEYSTORE_PATH}"
-            gradle :app:assembleRelease :app:bundleRelease --no-daemon \
-              -PappVersionName=${{ steps.meta.outputs.version_name }} \
-              -PappVersionCode=${{ steps.meta.outputs.version_code }}
-            cp app/build/outputs/apk/release/app-release.apk "release-assets/decan-movie-${{ steps.meta.outputs.tag }}-release.apk"
-            cp app/build/outputs/bundle/release/app-release.aab "release-assets/decan-movie-${{ steps.meta.outputs.tag }}.aab"
-          else
-            echo "SIGNING_KEY_BASE64 not set; skipping release signing."
-          fi
+          gradle :app:assembleRelease :app:bundleRelease --no-daemon \
+            -PappVersionName=${{ steps.meta.outputs.version_name }} \
+            -PappVersionCode=${{ steps.meta.outputs.version_code }}
+          mkdir -p release-assets
+          cp app/build/outputs/apk/release/app-release.apk "release-assets/decan-movie-${{ steps.meta.outputs.tag }}-release.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "release-assets/decan-movie-${{ steps.meta.outputs.tag }}.aab"
+
+      - name: Build secondary debug APK
+        run: |
+          gradle :app:assembleDebug --no-daemon \
+            -PappVersionName=${{ steps.meta.outputs.version_name }} \
+            -PappVersionCode=${{ steps.meta.outputs.version_code }}
+          cp app/build/outputs/apk/debug/app-debug.apk "release-assets/decan-movie-${{ steps.meta.outputs.tag }}-debug.apk"
 
       - name: Generate SHA-256 Checksums
         run: |
           cd release-assets
           sha256sum * > checksums-sha256.txt
+          cat checksums-sha256.txt
 
       - name: Upload Release Artifacts to Workflow Run
         uses: actions/upload-artifact@v4
@@ -148,16 +148,28 @@ jobs:
           path: release-assets/*
           retention-days: 30
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: "Decan Movie ${{ steps.meta.outputs.tag }}"
-          body: ${{ github.event.inputs.release_notes || 'Automated Decan Movie Android release with Theater Player, batch downloads, notifications, anime, and top rankings.' }}
-          draft: false
-          prerelease: ${{ github.event.inputs.is_prerelease == 'true' }}
-          make_latest: true
-          generate_release_notes: true
-          files: |
-            release-assets/*
+      - name: Create or update GitHub Release safely with retries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          NOTES: ${{ github.event.inputs.release_notes || 'Automated Decan Movie Android release.' }}
+          IS_PRE: ${{ github.event.inputs.is_prerelease }}
+        run: |
+          for attempt in 1 2 3; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              if gh release upload "$TAG" release-assets/* --clobber; then
+                exit 0
+              fi
+            else
+              ARGS=(release create "$TAG" --target "${{ github.sha }}" --title "Decan Movie ${TAG}" --notes "$NOTES")
+              if [ "$IS_PRE" = "true" ]; then
+                ARGS+=(--prerelease)
+              fi
+              if gh "${ARGS[@]}" release-assets/*; then
+                exit 0
+              fi
+            fi
+            sleep $((attempt * 3))
+          done
+          echo "::error::Failed to publish GitHub release after 3 attempts"
+          exit 1

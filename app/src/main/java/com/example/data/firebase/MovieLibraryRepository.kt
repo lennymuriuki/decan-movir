@@ -29,6 +29,7 @@ data class MyWatchlistSnapshot(
   val entries: List<SavedMovieEntry>,
   val hasPendingWrites: Boolean,
   val isFromCache: Boolean,
+  val errorMessage: String? = null,
 )
 
 class MovieLibraryRepository(
@@ -75,8 +76,26 @@ class MovieLibraryRepository(
           if (exceptionToLog != null && auth.currentUser?.uid == uid) {
             handleFirestoreError(exceptionToLog, OperationType.LIST, path)
           }
-          throw error
+          emit(
+            MyWatchlistSnapshot(
+              entries = emptyList(),
+              hasPendingWrites = false,
+              isFromCache = true,
+              errorMessage = "Cloud watchlist temporarily unavailable. Working offline.",
+            )
+          )
         }
+    )
+  }.catch { error ->
+    if (error is CancellationException) throw error
+    handleFirestoreError(error, OperationType.LIST, "users/{uid}/$COLLECTION_MY_WATCHLIST")
+    emit(
+      MyWatchlistSnapshot(
+        entries = emptyList(),
+        hasPendingWrites = false,
+        isFromCache = true,
+        errorMessage = "Cloud watchlist temporarily unavailable. Working offline.",
+      )
     )
   }
 
@@ -108,9 +127,13 @@ class MovieLibraryRepository(
           if (exceptionToLog != null && auth.currentUser?.uid == uid) {
             handleFirestoreError(exceptionToLog, OperationType.GET, path)
           }
-          throw error
+          emit(null)
         }
     )
+  }.catch { error ->
+    if (error is CancellationException) throw error
+    handleFirestoreError(error, OperationType.GET, "users/{uid}")
+    emit(null)
   }
 
   suspend fun ensureUserProfile(user: FirebaseUser): Result<Unit> {
@@ -138,7 +161,7 @@ class MovieLibraryRepository(
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp(),
           ).filterValues { it != null }
-        docRef.set(createPayload).await()
+        docRef.set(createPayload)
       } else {
         val updatePayload =
           mapOf(
@@ -147,8 +170,9 @@ class MovieLibraryRepository(
             "photoUrl" to photoUrl,
             "updatedAt" to FieldValue.serverTimestamp(),
           ).filterValues { it != null }
-        docRef.update(updatePayload).await()
+        docRef.update(updatePayload)
       }
+      withTimeoutOrNull(WRITE_CONFIRM_TIMEOUT_MS) { db.waitForPendingWrites().await() }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -160,60 +184,69 @@ class MovieLibraryRepository(
 
   /**
    * Migrates any pre-existing documents from legacy `users/{uid}/library` into
-   * `users/{uid}/my_watchlist` without overwriting newer watchlist entries.
+   * `users/{uid}/my_watchlist` without overwriting newer watchlist entries (Fix 28).
    */
   suspend fun migrateLegacyLibraryIfNeeded(userId: String): Result<Int> {
     val legacyPath = "users/$userId/$COLLECTION_LEGACY_LIBRARY"
     return try {
       val uid = requireUserId()
       check(uid == userId) { "Authenticated user mismatch." }
+      val watchlistCol =
+        db.collection("users").document(uid).collection(COLLECTION_MY_WATCHLIST)
+      var migratedCount = 0
+
       val legacySnap =
         withTimeoutOrNull(3000L) {
           db.collection("users").document(uid).collection(COLLECTION_LEGACY_LIBRARY).get().await()
-        } ?: return Result.success(0)
-      if (legacySnap.isEmpty) return Result.success(0)
+        }
+      if (legacySnap != null && !legacySnap.isEmpty) {
+        val existingDocs =
+          runCatching { watchlistCol.get(Source.CACHE).await().documents.map { it.id }.toSet() }
+            .getOrDefault(emptySet())
+        val legacyEntries =
+          legacySnap.toObjects(
+            SavedMovieEntry::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+          )
+        legacyEntries.forEach { entry ->
+          val safeMovieId = Movie.sanitizeId(entry.movieId.ifBlank { entry.id })
+          if (safeMovieId !in existingDocs) {
+            val destRef = watchlistCol.document(safeMovieId)
+            val destSnap = withTimeoutOrNull(2000L) { destRef.get().await() }
+            if (destSnap == null || !destSnap.exists()) {
+              destRef.set(buildCreatePayload(uid, safeMovieId, entry))
+              migratedCount++
+            }
+          }
+        }
+      }
 
-      val watchlistCol =
-        db.collection("users").document(uid).collection(COLLECTION_MY_WATCHLIST)
-      val existingDocs =
-        runCatching { watchlistCol.get(Source.CACHE).await().documents.map { it.id }.toSet() }
-          .getOrDefault(emptySet())
-      var migratedCount = 0
-      val legacyEntries =
-        legacySnap.toObjects(
-          SavedMovieEntry::class.java,
-          DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-        )
-      legacyEntries.forEach { entry ->
-        val safeMovieId = Movie.sanitizeId(entry.movieId.ifBlank { entry.id })
-        if (safeMovieId !in existingDocs) {
-          val destRef = watchlistCol.document(safeMovieId)
-          val destSnap = runCatching { destRef.get().await() }.getOrNull()
-          if (destSnap == null || !destSnap.exists()) {
-            val payload =
-              mapOf(
-                "userId" to uid,
-                "movieId" to safeMovieId,
-                "title" to entry.title.trim().ifBlank { "Untitled Film" }.take(200),
-                "director" to entry.director.trim().take(120),
-                "genre" to entry.genre.trim().ifBlank { "Cinema" }.take(60),
-                "releaseYear" to entry.releaseYear.trim().take(10),
-                "posterUrl" to entry.posterUrl.trim().take(500),
-                "previewUrl" to entry.previewUrl?.trim()?.take(500)?.takeIf { it.isNotEmpty() },
-                "synopsis" to entry.synopsis?.trim()?.take(2000)?.takeIf { it.isNotEmpty() },
-                "runtimeMinutes" to entry.runtimeMinutes.toInt().coerceIn(0, 1000),
-                "contentRating" to entry.contentRating?.trim()?.take(20)?.takeIf { it.isNotEmpty() },
-                "watchStatus" to entry.watchStatusEnum().name,
-                "favorite" to entry.favorite,
-                "personalRating" to entry.personalRating.toInt().coerceIn(0, 5),
-                "personalNote" to entry.personalNote?.trim()?.take(1000)?.takeIf { it.isNotEmpty() },
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp(),
-              ).filterValues { it != null }
-            destRef.set(payload).await()
+      // Migrate any collision-prone legacySanitizeId documents inside my_watchlist only when needed
+      val watchlistSnap =
+        withTimeoutOrNull(3000L) { watchlistCol.get().await() }
+          ?: runCatching { watchlistCol.get(Source.CACHE).await() }.getOrNull()
+      if (watchlistSnap != null && !watchlistSnap.isEmpty) {
+        val docsById = watchlistSnap.documents.associateBy { it.id }
+        watchlistSnap.documents.forEach { doc ->
+          val entry =
+            runCatching {
+              doc.toObject(
+                SavedMovieEntry::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+              )
+            }.getOrNull() ?: return@forEach
+          val rawSourceId = entry.movieId.ifBlank { doc.id }
+          val newId = Movie.sanitizeId(rawSourceId)
+          if (doc.id != newId && !docsById.containsKey(newId)) {
+            watchlistCol.document(newId).set(buildCreatePayload(uid, newId, entry))
+            doc.reference.delete()
             migratedCount++
           }
         }
+      }
+
+      if (migratedCount > 0) {
+        withTimeoutOrNull(WRITE_CONFIRM_TIMEOUT_MS) { db.waitForPendingWrites().await() }
       }
       Result.success(migratedCount)
     } catch (e: CancellationException) {
@@ -232,7 +265,7 @@ class MovieLibraryRepository(
     return try {
       val uid = requireUserId()
       path = "users/$uid/$COLLECTION_MY_WATCHLIST"
-      runCatching { db.waitForPendingWrites().await() }
+      withTimeoutOrNull(4000L) { db.waitForPendingWrites().await() }
       val serverSnap =
         db.collection("users")
           .document(uid)
@@ -254,14 +287,13 @@ class MovieLibraryRepository(
       val uid = requireUserId()
       val docRef = db.collection("users").document(uid)
       path = docRef.path
-      docRef
-        .update(
-          mapOf(
-            "preferredGenre" to genre.trim().ifBlank { "All" }.take(40),
-            "updatedAt" to FieldValue.serverTimestamp(),
-          )
+      docRef.update(
+        mapOf(
+          "preferredGenre" to genre.trim().ifBlank { "All" }.take(40),
+          "updatedAt" to FieldValue.serverTimestamp(),
         )
-        .await()
+      )
+      withTimeoutOrNull(WRITE_CONFIRM_TIMEOUT_MS) { db.waitForPendingWrites().await() }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -279,15 +311,16 @@ class MovieLibraryRepository(
     personalNote: String?,
   ): Result<Unit> {
     val safeMovieId = Movie.sanitizeId(movie.id)
+    val legacyMovieId = Movie.legacySanitizeId(movie.id)
     var path =
       "users/${auth.currentUser?.uid ?: "unauthenticated"}/$COLLECTION_MY_WATCHLIST/$safeMovieId"
     return try {
       val uid = requireUserId()
-      val docRef =
+      val collection =
         db.collection("users")
           .document(uid)
           .collection(COLLECTION_MY_WATCHLIST)
-          .document(safeMovieId)
+      val docRef = collection.document(safeMovieId)
       path = docRef.path
 
       val safeTitle = movie.title.trim().ifBlank { "Untitled Film" }.take(200)
@@ -300,12 +333,23 @@ class MovieLibraryRepository(
       val safeRuntime = movie.runtimeMinutes.coerceIn(0, 1000)
       val safeContentRating = movie.contentRating.trim().take(20).takeIf { it.isNotEmpty() }
       val safeRating = personalRating.coerceIn(0, 5)
-      val safeNote = personalNote?.trim()?.take(1000)
+      val safeNote = personalNote?.trim()?.take(1000)?.takeIf { it.isNotEmpty() }
 
       val cached = runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
       val existingSnapshot =
         if (cached != null && cached.exists()) cached
         else withTimeoutOrNull(2000L) { docRef.get().await() } ?: cached
+
+      // Migrate legacy document ID cleanly if present before updating (Fix 28)
+      if ((existingSnapshot == null || !existingSnapshot.exists()) && legacyMovieId != safeMovieId) {
+        val legacyDocRef = collection.document(legacyMovieId)
+        val legacySnap =
+          runCatching { legacyDocRef.get(Source.CACHE).await() }.getOrNull()
+            ?: withTimeoutOrNull(1500L) { legacyDocRef.get().await() }
+        if (legacySnap != null && legacySnap.exists()) {
+          legacyDocRef.delete()
+        }
+      }
 
       if (existingSnapshot == null || !existingSnapshot.exists()) {
         val createPayload =
@@ -324,31 +368,34 @@ class MovieLibraryRepository(
             "watchStatus" to watchStatus.name,
             "favorite" to favorite,
             "personalRating" to safeRating,
-            "personalNote" to safeNote?.takeIf { it.isNotEmpty() },
+            "personalNote" to safeNote,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp(),
           ).filterValues { it != null }
-        docRef.set(createPayload).await()
+        // Offline-first: enqueue write into local persistent cache without awaiting server ACK (Fix 25)
+        docRef.set(createPayload)
       } else {
+        // Use FieldValue.delete() when optional fields are cleared on update (Fix 26)
         val updatePayload =
-          mapOf(
+          mapOf<String, Any>(
             "title" to safeTitle,
             "director" to safeDirector,
             "genre" to safeGenre,
             "releaseYear" to safeYear,
             "posterUrl" to safePoster,
-            "previewUrl" to safePreview,
-            "synopsis" to safeSynopsis,
+            "previewUrl" to (safePreview ?: FieldValue.delete()),
+            "synopsis" to (safeSynopsis ?: FieldValue.delete()),
             "runtimeMinutes" to safeRuntime,
-            "contentRating" to safeContentRating,
+            "contentRating" to (safeContentRating ?: FieldValue.delete()),
             "watchStatus" to watchStatus.name,
             "favorite" to favorite,
             "personalRating" to safeRating,
-            "personalNote" to (safeNote ?: ""),
+            "personalNote" to (safeNote ?: FieldValue.delete()),
             "updatedAt" to FieldValue.serverTimestamp(),
-          ).filterValues { it != null }
-        docRef.update(updatePayload).await()
+          )
+        docRef.update(updatePayload)
       }
+      withTimeoutOrNull(WRITE_CONFIRM_TIMEOUT_MS) { db.waitForPendingWrites().await() }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -360,17 +407,22 @@ class MovieLibraryRepository(
 
   suspend fun removeFromLibrary(movieId: String): Result<Unit> {
     val safeMovieId = Movie.sanitizeId(movieId)
+    val legacyMovieId = Movie.legacySanitizeId(movieId)
     var path =
       "users/${auth.currentUser?.uid ?: "unauthenticated"}/$COLLECTION_MY_WATCHLIST/$safeMovieId"
     return try {
       val uid = requireUserId()
-      val docRef =
+      val col =
         db.collection("users")
           .document(uid)
           .collection(COLLECTION_MY_WATCHLIST)
-          .document(safeMovieId)
+      val docRef = col.document(safeMovieId)
       path = docRef.path
-      docRef.delete().await()
+      docRef.delete()
+      if (legacyMovieId != safeMovieId) {
+        col.document(legacyMovieId).delete()
+      }
+      withTimeoutOrNull(WRITE_CONFIRM_TIMEOUT_MS) { db.waitForPendingWrites().await() }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -380,8 +432,34 @@ class MovieLibraryRepository(
     }
   }
 
+  private fun buildCreatePayload(
+    uid: String,
+    safeMovieId: String,
+    entry: SavedMovieEntry,
+  ): Map<String, Any> =
+    mapOf(
+      "userId" to uid,
+      "movieId" to safeMovieId,
+      "title" to entry.title.trim().ifBlank { "Untitled Film" }.take(200),
+      "director" to entry.director.trim().take(120),
+      "genre" to entry.genre.trim().ifBlank { "Cinema" }.take(60),
+      "releaseYear" to entry.releaseYear.trim().take(10),
+      "posterUrl" to entry.posterUrl.trim().take(500),
+      "previewUrl" to entry.previewUrl?.trim()?.take(500)?.takeIf { it.isNotEmpty() },
+      "synopsis" to entry.synopsis?.trim()?.take(2000)?.takeIf { it.isNotEmpty() },
+      "runtimeMinutes" to entry.runtimeMinutes.toInt().coerceIn(0, 1000),
+      "contentRating" to entry.contentRating?.trim()?.take(20)?.takeIf { it.isNotEmpty() },
+      "watchStatus" to entry.watchStatusEnum().name,
+      "favorite" to entry.favorite,
+      "personalRating" to entry.personalRating.toInt().coerceIn(0, 5),
+      "personalNote" to entry.personalNote?.trim()?.take(1000)?.takeIf { it.isNotEmpty() },
+      "createdAt" to FieldValue.serverTimestamp(),
+      "updatedAt" to FieldValue.serverTimestamp(),
+    ).filterValues { it != null }.mapValues { it.value!! }
+
   companion object {
     const val COLLECTION_MY_WATCHLIST = "my_watchlist"
     const val COLLECTION_LEGACY_LIBRARY = "library"
+    private const val WRITE_CONFIRM_TIMEOUT_MS = 2500L
   }
 }

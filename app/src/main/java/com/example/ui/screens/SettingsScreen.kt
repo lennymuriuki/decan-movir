@@ -1,8 +1,6 @@
 package com.example.ui.screens
 
 import android.Manifest
-import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,17 +15,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Language
@@ -36,7 +40,11 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SaveAlt
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -52,8 +60,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,14 +72,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.BuildConfig
 import com.example.auth.GoogleSignInButton
+import com.example.auth.isGoogleSignInConfigured
+import com.example.data.cache.MediaResourceCacheManager
+import com.example.data.download.StreamDownloadManager
 import com.example.data.remote.GitHubReleaseAsset
 import com.example.data.remote.GitHubUpdateRepository
 import com.example.data.settings.AppSettings
@@ -76,6 +94,8 @@ import com.example.data.settings.AppThemeMode
 import com.example.data.settings.DownloadStorageLocation
 import com.example.notifications.DecanNotificationManager
 import com.example.ui.viewmodel.UpdateUiState
+import com.example.util.AppCrashLogStore
+import com.example.util.UrlValidator
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -102,8 +122,14 @@ fun SettingsScreen(
   onSetAutoLoadSubtitles: (Boolean) -> Unit,
   onSetDefaultPlaybackSpeed: (Float) -> Unit,
   onSetAllowMeteredDownloads: (Boolean) -> Unit,
+  onSetAllowRoamingDownloads: (Boolean) -> Unit = {},
   onSetIncludeSubtitlesInBatch: (Boolean) -> Unit,
   onSetStorageLocation: (DownloadStorageLocation) -> Unit = {},
+  onSetCacheBudgetMb: (Int) -> Unit = {},
+  onClearCaches: () -> Unit = {},
+  onSetReducedMotion: (Boolean) -> Unit = {},
+  onExportBackupJson: () -> String = { "" },
+  onImportBackupJson: (String) -> Unit = {},
   onSetEnableDownloadNotifications: (Boolean) -> Unit,
   onSetEnableReleaseNotifications: (Boolean) -> Unit,
   onSetEnableTrendingNotifications: (Boolean) -> Unit,
@@ -116,6 +142,16 @@ fun SettingsScreen(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
+  val clipboardManager = LocalClipboardManager.current
+  val canSignIn = isGoogleSignInConfigured(context)
+  val diagnosticEntries by AppCrashLogStore.entries.collectAsStateWithLifecycle()
+  var showDiagnosticsDialog by remember { mutableStateOf(false) }
+  var cacheSizeRefreshTick by remember { mutableLongStateOf(0L) }
+  val measuredCacheBytes =
+    remember(cacheSizeRefreshTick, appSettings.cacheBudgetMb) {
+      MediaResourceCacheManager.measureCacheSizeBytes(context)
+    }
+
   var hasNotifPerm by remember {
     mutableStateOf(DecanNotificationManager.hasPostPermission(context))
   }
@@ -127,6 +163,105 @@ fun SettingsScreen(
         else "Notifications denied — alerts will still appear in the in-app bell."
       )
     }
+
+  var pendingStorageLoc by remember { mutableStateOf<DownloadStorageLocation?>(null) }
+  val legacyStorageLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      val target = pendingStorageLoc
+      pendingStorageLoc = null
+      if (!granted) {
+        onNotify("Storage permission denied. Choose App Folder or grant access in settings.")
+      } else if (target != null) {
+        onSetStorageLocation(target)
+        onNotify("Downloads will save to ${target.pathHint}")
+      }
+    }
+
+  val exportBackupLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+      if (uri == null) return@rememberLauncherForActivityResult
+      runCatching {
+        val json = onExportBackupJson()
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+          out.write(json.toByteArray(Charsets.UTF_8))
+        } ?: error("Unable to open destination file")
+      }.onSuccess {
+        onNotify("Backup exported successfully")
+      }.onFailure { err ->
+        onNotify(err.localizedMessage ?: "Could not export backup JSON")
+      }
+    }
+
+  val importBackupLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      if (uri == null) return@rememberLauncherForActivityResult
+      runCatching {
+        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+          ?: error("Unable to read selected file")
+      }.onSuccess { raw ->
+        onImportBackupJson(raw)
+      }.onFailure { err ->
+        onNotify(err.localizedMessage ?: "Could not read backup JSON")
+      }
+    }
+
+  if (showDiagnosticsDialog) {
+    val logText = remember(diagnosticEntries) { AppCrashLogStore.exportAsText() }
+    AlertDialog(
+      onDismissRequest = { showDiagnosticsDialog = false },
+      title = { Text("Diagnostics & Crash Logs") },
+      text = {
+        Column(
+          modifier =
+            Modifier.fillMaxWidth()
+              .heightIn(max = 360.dp)
+              .verticalScroll(rememberScrollState()),
+        ) {
+          Text(
+            text = logText,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            clipboardManager.setText(AnnotatedString(logText))
+            onNotify("Diagnostic logs copied to clipboard")
+          },
+          modifier = Modifier.minimumInteractiveComponentSize(),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.ContentCopy,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Copy")
+        }
+      },
+      dismissButton = {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          TextButton(
+            onClick = {
+              AppCrashLogStore.clear()
+              onNotify("Cleared diagnostic logs")
+            },
+            modifier = Modifier.minimumInteractiveComponentSize(),
+          ) {
+            Text("Clear")
+          }
+          TextButton(
+            onClick = { showDiagnosticsDialog = false },
+            modifier = Modifier.minimumInteractiveComponentSize(),
+          ) {
+            Text("Close")
+          }
+        }
+      },
+    )
+  }
 
   LazyColumn(
     modifier = modifier.fillMaxSize().testTag("settings_list"),
@@ -259,11 +394,20 @@ fun SettingsScreen(
               Text("Sign Out of Google Account")
             }
           } else if (isFirebaseConfigured) {
-            GoogleSignInButton(
-              onAuthSuccess = onAuthSuccess,
-              onAuthError = { msg -> onNotify(msg) },
-              modifier = Modifier.testTag("settings_sign_in_button"),
-            )
+            if (canSignIn) {
+              GoogleSignInButton(
+                onAuthSuccess = onAuthSuccess,
+                onAuthError = { msg -> onNotify(msg) },
+                modifier = Modifier.testTag("settings_sign_in_button"),
+              )
+            } else {
+              Text(
+                text = "Sign-in unavailable in this build",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("settings_sign_in_unavailable"),
+              )
+            }
           }
         }
       }
@@ -534,11 +678,14 @@ fun SettingsScreen(
                   val sizeText =
                     if (preferredAsset.sizeMb > 0.0) " (${preferredAsset.sizeMb} MB)" else ""
                   val shaBadge =
-                    if (!preferredAsset.sha256.isNullOrBlank()) " • SHA-256 Verified" else ""
+                    if (preferredAsset.hasValidChecksum) " • SHA-256 Verified"
+                    else " • Missing SHA-256 (Download blocked)"
                   Text(
                     text = "Package: ${preferredAsset.name}$sizeText$shaBadge",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    color =
+                      if (preferredAsset.hasValidChecksum) MaterialTheme.colorScheme.primary
+                      else MaterialTheme.colorScheme.error,
                   )
                 }
 
@@ -568,16 +715,18 @@ fun SettingsScreen(
                     Text("Install Update (${latest.tagName})")
                   }
                 } else if (latest.isNewerThanCurrent) {
+                  val canDownloadVerifiedAsset =
+                    preferredAsset != null && preferredAsset.hasValidChecksum
                   FilledTonalButton(
                     onClick = {
-                      if (preferredAsset != null) {
+                      if (canDownloadVerifiedAsset && preferredAsset != null) {
                         onDownloadInstallUpdate(preferredAsset, latest.htmlUrl, latest.tagName)
                       } else {
-                        runCatching {
-                          context.startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(latest.htmlUrl))
-                          )
-                        }.onFailure { onNotify("Could not open update page") }
+                        UrlValidator.openExternalUrl(
+                          context = context,
+                          rawUrl = latest.htmlUrl,
+                          requireGitHubUpdateHost = true,
+                        ).onFailure { onNotify(it.localizedMessage ?: "Invalid GitHub release link") }
                       }
                     },
                     shape = MaterialTheme.shapes.medium,
@@ -585,17 +734,28 @@ fun SettingsScreen(
                   ) {
                     Icon(
                       imageVector =
-                        if (preferredAsset != null) Icons.Filled.SystemUpdate
+                        if (canDownloadVerifiedAsset) Icons.Filled.SystemUpdate
                         else Icons.AutoMirrored.Filled.OpenInNew,
                       contentDescription = null,
                       modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                      if (preferredAsset != null) "Download Update"
-                      else "View Update Details"
+                      when {
+                        canDownloadVerifiedAsset -> "Download Verified Update"
+                        preferredAsset != null -> "Checksum Missing — View Release"
+                        else -> "View Update Details"
+                      }
                     )
                   }
+                }
+
+                if (!updateState.installStatusMessage.isNullOrBlank()) {
+                  Text(
+                    text = updateState.installStatusMessage,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
                 }
 
                 if (!updateState.downloadErrorMessage.isNullOrBlank()) {
@@ -622,11 +782,11 @@ fun SettingsScreen(
                   if (latest.htmlUrl.isNotBlank()) {
                     OutlinedButton(
                       onClick = {
-                        runCatching {
-                          context.startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(latest.htmlUrl))
-                          )
-                        }.onFailure { onNotify("Could not open GitHub release") }
+                        UrlValidator.openExternalUrl(
+                          context = context,
+                          rawUrl = latest.htmlUrl,
+                          requireGitHubUpdateHost = true,
+                        ).onFailure { onNotify("Could not open GitHub release") }
                       },
                       shape = MaterialTheme.shapes.medium,
                       modifier = Modifier.weight(1f).testTag("settings_view_release_notes_button"),
@@ -659,20 +819,15 @@ fun SettingsScreen(
               color = MaterialTheme.colorScheme.onSurface,
             )
             updateState.recentReleases.take(4).forEach { rel ->
-              val relApkUrl =
-                GitHubUpdateRepository.selectCompatibleApkAsset(
-                  assets = rel.assets,
-                  isDebugBuild = BuildConfig.DEBUG,
-                )?.downloadUrl
               Row(
                 modifier =
                   Modifier.fillMaxWidth()
                     .clickable {
-                      runCatching {
-                        context.startActivity(
-                          Intent(Intent.ACTION_VIEW, Uri.parse(relApkUrl ?: rel.htmlUrl))
-                        )
-                      }
+                      UrlValidator.openExternalUrl(
+                        context = context,
+                        rawUrl = rel.htmlUrl,
+                        requireGitHubUpdateHost = true,
+                      ).onFailure { onNotify("Could not open release page") }
                     }
                     .padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -785,6 +940,13 @@ fun SettingsScreen(
             onCheckedChange = onSetAllowMeteredDownloads,
           )
           SettingToggleRow(
+            title = "Allow Roaming Downloads",
+            subtitle = "Permit video & subtitle downloads while roaming outside home network",
+            checked = appSettings.allowRoamingDownloads,
+            onCheckedChange = onSetAllowRoamingDownloads,
+            toggleTestTag = "allow_roaming_downloads_switch",
+          )
+          SettingToggleRow(
             title = "Include .srt Subtitles in Batch DL",
             subtitle = "Bundle English subtitles whenever multi-selecting episodes",
             checked = appSettings.includeSubtitlesInBatch,
@@ -812,7 +974,17 @@ fun SettingsScreen(
             DownloadStorageLocation.entries.forEach { loc ->
               FilterChip(
                 selected = appSettings.storageLocation == loc,
-                onClick = { onSetStorageLocation(loc) },
+                onClick = {
+                  if (
+                    StreamDownloadManager.requiresLegacyStoragePermission(loc) &&
+                      !StreamDownloadManager.hasLegacyStoragePermission(context)
+                  ) {
+                    pendingStorageLoc = loc
+                    legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                  } else {
+                    onSetStorageLocation(loc)
+                  }
+                },
                 label = { Text(loc.label) },
                 modifier = Modifier.testTag("settings_storage_${loc.name}"),
               )
@@ -820,14 +992,210 @@ fun SettingsScreen(
           }
           Text(
             text =
-              if (appSettings.storageLocation == DownloadStorageLocation.DEVICE_ROOT) {
-                "Movies and episodes save directly to your Download/ root directory without nested subfolders."
-              } else {
-                "Series go into ${appSettings.storageLocation.pathHint}/Series/<Title>/ and movies into ${appSettings.storageLocation.pathHint}/Movies/<Title>/."
-              },
+              "Series go into ${appSettings.storageLocation.pathHint}/Series/<Title>/ and movies into ${appSettings.storageLocation.pathHint}/Movies/<Title>/.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
+        }
+      }
+    }
+
+    // Storage & Cache Card (Fix 34)
+    item {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth().testTag("storage_cache_card"),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Storage,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+              )
+              Text(
+                text = "Storage & Media Cache",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+            Text(
+              text = MediaResourceCacheManager.formatCacheSize(measuredCacheBytes),
+              style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.testTag("settings_cache_size_label"),
+            )
+          }
+
+          Text(
+            text = "Disk Cache Budget (80% artwork, 20% HTTP catalog)",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MediaResourceCacheManager.ALLOWED_BUDGET_MB_OPTIONS.forEach { budgetMb ->
+              val label = if (budgetMb >= 1024) "1 GB" else "$budgetMb MB"
+              FilterChip(
+                selected = appSettings.cacheBudgetMb == budgetMb,
+                onClick = { onSetCacheBudgetMb(budgetMb) },
+                label = { Text(label) },
+                colors =
+                  FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                  ),
+                modifier = Modifier.testTag("cache_budget_$budgetMb"),
+              )
+            }
+          }
+
+          OutlinedButton(
+            onClick = {
+              onClearCaches()
+              cacheSizeRefreshTick = System.currentTimeMillis()
+            },
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth().testTag("clear_cache_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.DeleteOutline,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Clear Image & Catalog Caches")
+          }
+        }
+      }
+    }
+
+    // Backup & Restore JSON Card (U5)
+    item {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth().testTag("backup_restore_card"),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.SaveAlt,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+              text = "Backup & Restore (JSON)",
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+          }
+          Text(
+            text = "Export or restore My Watchlist, continue-watching positions, and player preferences.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            FilledTonalButton(
+              onClick = {
+                val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+                exportBackupLauncher.launch("decan-movie-backup-$stamp.json")
+              },
+              shape = MaterialTheme.shapes.medium,
+              modifier = Modifier.weight(1f).testTag("export_backup_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.SaveAlt,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Export JSON")
+            }
+            OutlinedButton(
+              onClick = {
+                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+              },
+              shape = MaterialTheme.shapes.medium,
+              modifier = Modifier.weight(1f).testTag("import_backup_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.UploadFile,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Import JSON")
+            }
+          }
+        }
+      }
+    }
+
+    // Diagnostics & Crash Logs Card (U10)
+    item {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth().testTag("diagnostics_logs_card"),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.BugReport,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+              )
+              Text(
+                text = "Diagnostics & Crash Logs",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+            Text(
+              text = "${diagnosticEntries.size} event(s)",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          OutlinedButton(
+            onClick = { showDiagnosticsDialog = true },
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth().testTag("view_diagnostic_logs_button"),
+          ) {
+            Text("Inspect & Copy Redacted Logs")
+          }
         }
       }
     }
@@ -861,11 +1229,10 @@ fun SettingsScreen(
 
           FilledTonalButton(
             onClick = {
-              runCatching {
-                context.startActivity(
-                  Intent(Intent.ACTION_VIEW, Uri.parse("https://www.decankonnect.co.ke/"))
-                )
-              }.onFailure { onNotify("Could not open website") }
+              UrlValidator.openExternalUrl(
+                context = context,
+                rawUrl = "https://www.decankonnect.co.ke/",
+              ).onFailure { onNotify("Could not open website") }
             },
             shape = MaterialTheme.shapes.medium,
             modifier = Modifier.fillMaxWidth().testTag("link_decankonnect_website"),
@@ -887,14 +1254,10 @@ fun SettingsScreen(
 
           OutlinedButton(
             onClick = {
-              runCatching {
-                context.startActivity(
-                  Intent(
-                    Intent.ACTION_VIEW,
-                    Uri.parse("https://chat.whatsapp.com/GEIVBf7Mx21EBqZn2FOaHF"),
-                  )
-                )
-              }.onFailure { onNotify("Could not open WhatsApp group") }
+              UrlValidator.openExternalUrl(
+                context = context,
+                rawUrl = "https://chat.whatsapp.com/GEIVBf7Mx21EBqZn2FOaHF",
+              ).onFailure { onNotify("Could not open WhatsApp group") }
             },
             shape = MaterialTheme.shapes.medium,
             modifier = Modifier.fillMaxWidth().testTag("link_whatsapp_group"),
@@ -938,7 +1301,7 @@ fun SettingsScreen(
               tint = MaterialTheme.colorScheme.primary,
             )
             Text(
-              text = "App Theme",
+              text = "App Theme & Motion",
               style = MaterialTheme.typography.titleMedium,
               color = MaterialTheme.colorScheme.onSurface,
             )
@@ -959,6 +1322,14 @@ fun SettingsScreen(
               )
             }
           }
+
+          SettingToggleRow(
+            title = "Reduced Motion",
+            subtitle = "Minimize poster press scaling and extra animations",
+            checked = appSettings.reducedMotion,
+            onCheckedChange = onSetReducedMotion,
+            toggleTestTag = "reduced_motion_switch",
+          )
         }
       }
     }
@@ -1001,6 +1372,6 @@ private fun SettingToggleRow(
 private fun formatUpdateTimestamp(timestampMs: Long): String {
   if (timestampMs <= 0L) return "Never"
   return runCatching {
-    SimpleDateFormat("MMM d, yyyy • HH:mm", Locale.getDefault()).format(Date(timestampMs))
+    SimpleDateFormat("MMM d, yyyy • HH:mm", Locale.US).format(Date(timestampMs))
   }.getOrDefault("Recently")
 }

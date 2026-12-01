@@ -1,10 +1,9 @@
 name: Release Decan Movie Windows Desktop
 
 on:
-  push:
-    tags:
-      - 'v*'
-      - 'win-v*'
+  workflow_run:
+    workflows: [ "Release Decan Movie" ]
+    types: [ completed ]
   workflow_dispatch:
     inputs:
       version_tag:
@@ -23,6 +22,7 @@ permissions:
 jobs:
   release-windows:
     name: Build & Attach Windows Installers to GitHub Release
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: windows-latest
 
     steps:
@@ -30,6 +30,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -56,9 +57,23 @@ jobs:
 
       - name: Resolve Version Tag
         id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
-          $rawTag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.version_tag }}" } else { "${{ github.ref_name }}" }
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $rawTag = "${{ github.event.inputs.version_tag }}"
+          } else {
+            $tagFromCommit = git tag --points-at HEAD | Where-Object { $_ -like 'v*' } | Select-Object -First 1
+            if ($tagFromCommit) {
+              $rawTag = $tagFromCommit
+            } else {
+              $rawTag = gh release list --limit 1 --json tagName --jq '.[0].tagName'
+            }
+          }
+          if (-not $rawTag) {
+            throw "Unable to determine release tag for Windows desktop release."
+          }
           if (-not $rawTag.StartsWith("v") -and -not $rawTag.StartsWith("win-v")) {
             $rawTag = "v$rawTag"
           }
@@ -103,7 +118,7 @@ jobs:
           path: windows-release-assets/*
           retention-days: 30
 
-      - name: Attach Windows Packages to GitHub Release (Preserving Android APKs)
+      - name: Attach Windows Packages to GitHub Release with Retry Loop
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
@@ -111,14 +126,23 @@ jobs:
         shell: pwsh
         run: |
           $files = Get-ChildItem -Path "windows-release-assets" -File | ForEach-Object { $_.FullName }
-          gh release view "$env:TAG" *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload "$env:TAG" @files --clobber
-          } else {
-            $argsList = @("release", "create", "$env:TAG", "--title", "Decan Movie $env:TAG", "--notes-file", "windows-release-assets\windows-checksums-sha256.txt")
-            if ($env:IS_PRE -eq "true") {
-              $argsList += "--prerelease"
+          $succeeded = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            gh release view "$env:TAG" *> $null
+            if ($LASTEXITCODE -eq 0) {
+              gh release upload "$env:TAG" @files --clobber
+              if ($LASTEXITCODE -eq 0) { $succeeded = $true; break }
+            } else {
+              $argsList = @("release", "create", "$env:TAG", "--title", "Decan Movie $env:TAG", "--notes-file", "windows-release-assets\windows-checksums-sha256.txt")
+              if ($env:IS_PRE -eq "true") {
+                $argsList += "--prerelease"
+              }
+              $argsList += $files
+              gh @argsList
+              if ($LASTEXITCODE -eq 0) { $succeeded = $true; break }
             }
-            $argsList += $files
-            gh @argsList
+            Start-Sleep -Seconds ($attempt * 3)
+          }
+          if (-not $succeeded) {
+            throw "Failed to attach Windows release artifacts to $env:TAG after 3 attempts"
           }

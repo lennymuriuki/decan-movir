@@ -40,11 +40,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -54,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.auth.GoogleSignInButton
+import com.example.auth.isGoogleSignInConfigured
 import com.example.data.model.SavedMovieEntry
 import com.example.data.model.UserProfile
 import com.example.data.model.WatchStatus
@@ -84,6 +87,8 @@ fun LibraryScreen(
   onAuthError: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
+  val context = LocalContext.current
+  val canSignIn = isGoogleSignInConfigured(context)
   LazyColumn(
     modifier = modifier.fillMaxSize().testTag("library_list"),
     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
@@ -218,11 +223,20 @@ fun LibraryScreen(
           }
 
           if (isGuestMode && isFirebaseConfigured) {
-            GoogleSignInButton(
-              onAuthSuccess = onAuthSuccess,
-              onAuthError = onAuthError,
-              modifier = Modifier.testTag("library_sign_in_button"),
-            )
+            if (canSignIn) {
+              GoogleSignInButton(
+                onAuthSuccess = onAuthSuccess,
+                onAuthError = onAuthError,
+                modifier = Modifier.testTag("library_sign_in_button"),
+              )
+            } else {
+              Text(
+                text = "Sign-in unavailable in this build",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("library_sign_in_unavailable"),
+              )
+            }
           }
 
           if (libraryState is LibraryUiState.Success) {
@@ -511,7 +525,9 @@ private fun SavedLibraryRowCard(
       Column(horizontalAlignment = Alignment.CenterHorizontally) {
         IconButton(
           onClick = onToggleFavorite,
-          modifier = Modifier.testTag("library_favorite_${entry.movieId}"),
+          modifier =
+            Modifier.minimumInteractiveComponentSize()
+              .testTag("library_favorite_${entry.movieId}"),
         ) {
           Icon(
             imageVector =
@@ -522,7 +538,10 @@ private fun SavedLibraryRowCard(
               else MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
-        IconButton(onClick = onRemove) {
+        IconButton(
+          onClick = onRemove,
+          modifier = Modifier.minimumInteractiveComponentSize(),
+        ) {
           Icon(
             imageVector = Icons.Filled.DeleteOutline,
             contentDescription = "Remove from My Watchlist",

@@ -73,7 +73,11 @@ class FolderAndAnimeTest {
 
   @Test
   fun rootDirectoryPaths_placeFilesDirectlyWithoutNestedFolders() {
-    assertEquals(DownloadStorageLocation.DEVICE_ROOT, AppSettings().storageLocation)
+    assertEquals(DownloadStorageLocation.PUBLIC_DOWNLOADS, AppSettings().storageLocation)
+    assertEquals(
+      DownloadStorageLocation.PUBLIC_DOWNLOADS,
+      DownloadStorageLocation.migrateLegacyName("DEVICE_ROOT"),
+    )
 
     val rootMoviePath =
       StreamDownloadManager.buildRelativeMediaPath(

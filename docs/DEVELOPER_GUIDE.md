@@ -41,7 +41,31 @@ Outputs:
 gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon
 ```
 
-## GitHub Actions CI/CD Workflows
-- `.github/workflows/android-build.yml` & `.github/workflows/android-release.yml` — Android APK & AAB build and release workflows (unchanged).
+## GitHub Actions CI/CD Workflows & Signing Secrets
+
+### Required Repository Secrets
+- **`DEBUG_KEYSTORE_BASE64`** (Required for all Android CI builds): Base64-encoded `debug.keystore`. CI fails loudly if this secret is missing so debug builds always use a consistent SHA-1 for Firebase/Google Sign-In and updater signature checks.
+  ```bash
+  base64 -w 0 debug.keystore   # Linux/Git Bash -> paste into DEBUG_KEYSTORE_BASE64
+  ```
+- **`SIGNING_KEY_BASE64`**, **`STORE_PASSWORD`**, **`KEY_PASSWORD`** (Required for Android Release workflow): Base64-encoded upload/release `.jks` keystore (`alias: upload`) and passwords. Every release MUST be signed with the exact same key so in-app APK signature verification passes.
+- **`GOOGLE_SERVICES_JSON`** (Optional for CI, ignored in Git): Contents (or Base64) of `app/google-services.json`. Without it, `:app` compiles cleanly with a placeholder client ID and disables Google Sign-In at runtime.
+- **`TMDB_ACCESS_TOKEN`** (Debug only) / **`TMDB_PROXY_BASE_URL`** (Recommended for release): Release builds strip `TMDB_ACCESS_TOKEN`; set `TMDB_PROXY_BASE_URL` to route TMDb requests through a server proxy.
+
+### Registering Debug & Release SHA-1 Fingerprints in Firebase
+Google Sign-In (`CredentialManager`) and Firebase Auth reject OAuth tokens unless the signing certificate's SHA-1 matches an Android OAuth client registered in Firebase:
+1. Extract the **Debug SHA-1** and **Release SHA-1**:
+   ```bash
+   keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:"
+   keytool -list -v -keystore my-upload-key.jks -alias upload | grep -E "SHA1:|SHA256:"
+   ```
+2. Open **Firebase Console → Project Settings → Your apps → `com.aistudio.decanmovie.xkqmvz` → Add fingerprint** and add **both** SHA-1 (and SHA-256) fingerprints.
+3. Re-download `google-services.json` from Firebase Console, update your local file (gitignored) and the GitHub **`GOOGLE_SERVICES_JSON`** secret.
+4. For Google Play App Signing, also copy the **App signing key certificate SHA-1** from Play Console and register it in Firebase.
+
+### Workflow Files
+- `.github/workflows/android-build.yml` — Restores `DEBUG_KEYSTORE_BASE64`, runs `:app:testDebugUnitTest` before `:app:assembleDebug`, and uploads debug APK artifact.
+- `.github/workflows/android-release.yml` — Runs on tag `v*` or `workflow_dispatch`; runs unit tests, builds signed Release APK/AAB (R8 minified) + `-debug.apk`, generates `checksums-sha256.txt`, and creates/updates the GitHub Release.
 - `.github/workflows/windows-desktop-build.yml` — Runs `:desktop:test`, `:desktop:packageExe`, `:desktop:packageMsi`, `:desktop:packagePortableZip` on `windows-latest`.
-- `.github/workflows/windows-desktop-release.yml` — On tag push (`v*` or `win-v*`) or manual `workflow_dispatch`, packages Windows `.exe`, `.msi`, `-Portable.zip`, generates `windows-checksums-sha256.txt`, and attaches them to the GitHub Release without overwriting existing Android APKs.
+- `.github/workflows/windows-desktop-release.yml` — Runs automatically after `android-release` completes (`workflow_run`) or via manual `workflow_dispatch`, attaching Windows `.exe`, `.msi`, `-Portable.zip`, and `windows-checksums-sha256.txt` with retry-safe upload.
+

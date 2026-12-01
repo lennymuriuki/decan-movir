@@ -3,21 +3,33 @@ package com.example.data.settings
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
+import com.example.data.cache.MediaResourceCacheManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONArray
 
 enum class AppThemeMode(val label: String) {
   DARK("Cinema Dark"),
   LIGHT("Editorial Light"),
 }
 
+/**
+ * Storage destinations for offline downloads (Fix 17: legacy DEVICE_ROOT migrated to PUBLIC_DOWNLOADS).
+ */
 enum class DownloadStorageLocation(val label: String, val pathHint: String) {
-  DEVICE_ROOT("Root Directory", "Download/ (Root)"),
   PUBLIC_DOWNLOADS("Device Downloads", "Downloads/DecanMovie"),
   GALLERY_MOVIES("Gallery (Movies)", "Movies/DecanMovie"),
-  APP_PRIVATE("App Folder", "Decan App Library"),
+  APP_PRIVATE("App Folder", "Decan App Library");
+
+  companion object {
+    fun migrateLegacyName(raw: String?): DownloadStorageLocation {
+      if (raw.isNullOrBlank()) return PUBLIC_DOWNLOADS
+      if (raw.equals("DEVICE_ROOT", ignoreCase = true)) return PUBLIC_DOWNLOADS
+      return entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PUBLIC_DOWNLOADS
+    }
+  }
 }
 
 @Immutable
@@ -28,8 +40,9 @@ data class AppSettings(
   val autoLoadSubtitles: Boolean = true,
   val defaultPlaybackSpeed: Float = 1.0f,
   val allowMeteredDownloads: Boolean = true,
+  val allowRoamingDownloads: Boolean = false,
   val includeSubtitlesInBatch: Boolean = true,
-  val storageLocation: DownloadStorageLocation = DownloadStorageLocation.DEVICE_ROOT,
+  val storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
   val enableDownloadNotifications: Boolean = true,
   val enableReleaseNotifications: Boolean = true,
   val enableTrendingNotifications: Boolean = true,
@@ -39,11 +52,19 @@ data class AppSettings(
   val autoCheckUpdates: Boolean = true,
   val lastUpdateCheckMs: Long = 0L,
   val dismissedReleaseTag: String = "",
+  val cacheBudgetMb: Int = MediaResourceCacheManager.DEFAULT_CACHE_BUDGET_MB,
+  val recentSearches: List<String> = emptyList(),
+  val subtitleFontScale: Float = 1.0f,
+  val subtitleTextColorArgb: Long = 0xFFFFFFFFL,
+  val subtitleBgOpacity: Float = 0.65f,
+  val subtitleOffsetMs: Long = 0L,
+  val reducedMotion: Boolean = false,
 ) {
   companion object {
     const val DEFAULT_GITHUB_REPO = "lennymuriuki/decan-movir"
     private const val LEGACY_GITHUB_REPO = "lennymuriuki4/decan-movir"
     const val UPDATE_CHECK_COOLDOWN_MS = 6L * 3600L * 1000L
+    const val MAX_RECENT_SEARCHES = 10
 
     internal fun normalizeRepoSlug(raw: String?): String {
       val clean = raw?.trim().orEmpty().removePrefix("https://github.com/").trim('/')
@@ -66,15 +87,20 @@ class AppSettingsRepository(context: Context) {
   private fun readSettings(): AppSettings {
     val themeName = prefs.getString(KEY_THEME, AppThemeMode.DARK.name)
     val theme = AppThemeMode.entries.firstOrNull { it.name == themeName } ?: AppThemeMode.DARK
-    val storageName = prefs.getString(KEY_STORAGE_LOCATION, DownloadStorageLocation.DEVICE_ROOT.name)
-    val storage =
-      DownloadStorageLocation.entries.firstOrNull { it.name == storageName }
-        ?: DownloadStorageLocation.DEVICE_ROOT
+    val rawStorageName = prefs.getString(KEY_STORAGE_LOCATION, DownloadStorageLocation.PUBLIC_DOWNLOADS.name)
+    val storage = DownloadStorageLocation.migrateLegacyName(rawStorageName)
+    if (rawStorageName != storage.name) {
+      prefs.edit().putString(KEY_STORAGE_LOCATION, storage.name).apply()
+    }
     val storedRepo = prefs.getString(KEY_GITHUB_REPO, null)
     val normalizedRepo = AppSettings.normalizeRepoSlug(storedRepo)
     if (storedRepo != normalizedRepo) {
       prefs.edit().putString(KEY_GITHUB_REPO, normalizedRepo).apply()
     }
+    val budgetMb =
+      MediaResourceCacheManager.normalizeBudgetMb(
+        prefs.getInt(KEY_CACHE_BUDGET_MB, MediaResourceCacheManager.DEFAULT_CACHE_BUDGET_MB)
+      )
     return AppSettings(
       themeMode = theme,
       preferredQuality = prefs.getInt(KEY_QUALITY, 1080),
@@ -82,6 +108,7 @@ class AppSettingsRepository(context: Context) {
       autoLoadSubtitles = prefs.getBoolean(KEY_AUTO_SUBS, true),
       defaultPlaybackSpeed = prefs.getFloat(KEY_SPEED, 1.0f),
       allowMeteredDownloads = prefs.getBoolean(KEY_METERED_DL, true),
+      allowRoamingDownloads = prefs.getBoolean(KEY_ROAMING_DL, false),
       includeSubtitlesInBatch = prefs.getBoolean(KEY_BATCH_SUBS, true),
       storageLocation = storage,
       enableDownloadNotifications = prefs.getBoolean(KEY_NOTIF_DOWNLOADS, true),
@@ -93,7 +120,33 @@ class AppSettingsRepository(context: Context) {
       autoCheckUpdates = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true),
       lastUpdateCheckMs = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L),
       dismissedReleaseTag = prefs.getString(KEY_DISMISSED_RELEASE_TAG, "").orEmpty(),
+      cacheBudgetMb = budgetMb,
+      recentSearches = readRecentSearches(),
+      subtitleFontScale = prefs.getFloat(KEY_SUBTITLE_FONT_SCALE, 1.0f).coerceIn(0.75f, 1.8f),
+      subtitleTextColorArgb = prefs.getLong(KEY_SUBTITLE_TEXT_COLOR, 0xFFFFFFFFL),
+      subtitleBgOpacity = prefs.getFloat(KEY_SUBTITLE_BG_OPACITY, 0.65f).coerceIn(0f, 1f),
+      subtitleOffsetMs = prefs.getLong(KEY_SUBTITLE_OFFSET_MS, 0L).coerceIn(-15_000L, 15_000L),
+      reducedMotion = prefs.getBoolean(KEY_REDUCED_MOTION, false),
     )
+  }
+
+  private fun readRecentSearches(): List<String> {
+    val raw = prefs.getString(KEY_RECENT_SEARCHES, null) ?: return emptyList()
+    return runCatching {
+      val arr = JSONArray(raw)
+      buildList {
+        for (i in 0 until arr.length()) {
+          val q = arr.optString(i).trim()
+          if (q.isNotBlank() && q !in this) add(q)
+        }
+      }.take(AppSettings.MAX_RECENT_SEARCHES)
+    }.getOrDefault(emptyList())
+  }
+
+  private fun persistRecentSearches(list: List<String>) {
+    val arr = JSONArray()
+    list.take(AppSettings.MAX_RECENT_SEARCHES).forEach { arr.put(it) }
+    prefs.edit().putString(KEY_RECENT_SEARCHES, arr.toString()).apply()
   }
 
   fun setThemeMode(mode: AppThemeMode) {
@@ -124,6 +177,11 @@ class AppSettingsRepository(context: Context) {
   fun setAllowMeteredDownloads(allowed: Boolean) {
     prefs.edit().putBoolean(KEY_METERED_DL, allowed).apply()
     _settings.update { it.copy(allowMeteredDownloads = allowed) }
+  }
+
+  fun setAllowRoamingDownloads(allowed: Boolean) {
+    prefs.edit().putBoolean(KEY_ROAMING_DL, allowed).apply()
+    _settings.update { it.copy(allowRoamingDownloads = allowed) }
   }
 
   fun setIncludeSubtitlesInBatch(include: Boolean) {
@@ -199,6 +257,61 @@ class AppSettingsRepository(context: Context) {
   fun getCachedReleaseJson(): String? =
     prefs.getString(KEY_CACHED_RELEASE_JSON, null)?.takeIf { it.isNotBlank() }
 
+  fun setCacheBudgetMb(budgetMb: Int) {
+    val normalized = MediaResourceCacheManager.normalizeBudgetMb(budgetMb)
+    prefs.edit().putInt(KEY_CACHE_BUDGET_MB, normalized).apply()
+    _settings.update { it.copy(cacheBudgetMb = normalized) }
+  }
+
+  fun addRecentSearch(query: String) {
+    val clean = query.trim()
+    if (clean.length < 2) return
+    val next =
+      (listOf(clean) + _settings.value.recentSearches.filterNot { it.equals(clean, true) })
+        .take(AppSettings.MAX_RECENT_SEARCHES)
+    persistRecentSearches(next)
+    _settings.update { it.copy(recentSearches = next) }
+  }
+
+  fun removeRecentSearch(query: String) {
+    val next = _settings.value.recentSearches.filterNot { it.equals(query, true) }
+    persistRecentSearches(next)
+    _settings.update { it.copy(recentSearches = next) }
+  }
+
+  fun clearRecentSearches() {
+    persistRecentSearches(emptyList())
+    _settings.update { it.copy(recentSearches = emptyList()) }
+  }
+
+  fun setSubtitleFontScale(scale: Float) {
+    val bounded = scale.coerceIn(0.75f, 1.8f)
+    prefs.edit().putFloat(KEY_SUBTITLE_FONT_SCALE, bounded).apply()
+    _settings.update { it.copy(subtitleFontScale = bounded) }
+  }
+
+  fun setSubtitleTextColorArgb(argb: Long) {
+    prefs.edit().putLong(KEY_SUBTITLE_TEXT_COLOR, argb).apply()
+    _settings.update { it.copy(subtitleTextColorArgb = argb) }
+  }
+
+  fun setSubtitleBgOpacity(opacity: Float) {
+    val bounded = opacity.coerceIn(0f, 1f)
+    prefs.edit().putFloat(KEY_SUBTITLE_BG_OPACITY, bounded).apply()
+    _settings.update { it.copy(subtitleBgOpacity = bounded) }
+  }
+
+  fun setSubtitleOffsetMs(offsetMs: Long) {
+    val bounded = offsetMs.coerceIn(-15_000L, 15_000L)
+    prefs.edit().putLong(KEY_SUBTITLE_OFFSET_MS, bounded).apply()
+    _settings.update { it.copy(subtitleOffsetMs = bounded) }
+  }
+
+  fun setReducedMotion(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_REDUCED_MOTION, enabled).apply()
+    _settings.update { it.copy(reducedMotion = enabled) }
+  }
+
   private companion object {
     const val KEY_THEME = "theme_mode"
     const val KEY_QUALITY = "preferred_quality"
@@ -206,6 +319,7 @@ class AppSettingsRepository(context: Context) {
     const val KEY_AUTO_SUBS = "auto_load_subs"
     const val KEY_SPEED = "default_speed"
     const val KEY_METERED_DL = "allow_metered_dl"
+    const val KEY_ROAMING_DL = "allow_roaming_dl"
     const val KEY_BATCH_SUBS = "include_batch_subs"
     const val KEY_STORAGE_LOCATION = "download_storage_location"
     const val KEY_NOTIF_DOWNLOADS = "notif_downloads"
@@ -218,5 +332,12 @@ class AppSettingsRepository(context: Context) {
     const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
     const val KEY_DISMISSED_RELEASE_TAG = "dismissed_release_tag"
     const val KEY_CACHED_RELEASE_JSON = "cached_release_json"
+    const val KEY_CACHE_BUDGET_MB = "cache_budget_mb"
+    const val KEY_RECENT_SEARCHES = "recent_searches_json"
+    const val KEY_SUBTITLE_FONT_SCALE = "subtitle_font_scale"
+    const val KEY_SUBTITLE_TEXT_COLOR = "subtitle_text_color"
+    const val KEY_SUBTITLE_BG_OPACITY = "subtitle_bg_opacity"
+    const val KEY_SUBTITLE_OFFSET_MS = "subtitle_offset_ms"
+    const val KEY_REDUCED_MOTION = "reduced_motion"
   }
 }

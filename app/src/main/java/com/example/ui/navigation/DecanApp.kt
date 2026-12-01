@@ -74,6 +74,9 @@ import com.example.NotificationDeepLink
 import com.example.R
 import com.example.auth.AuthScreen
 import com.example.auth.signOut
+import com.example.data.backup.BackupExportImportManager
+import com.example.data.backup.BackupPayload
+import com.example.data.cache.MediaResourceCacheManager
 import com.example.data.download.StreamDownloadManager
 import com.example.data.firebase.FirestoreClientProvider
 import com.example.data.firebase.MovieLibraryRepository
@@ -88,6 +91,7 @@ import com.example.data.settings.AppSettingsRepository
 import com.example.data.settings.LocalLibraryStore
 import com.example.data.settings.PlaybackProgressStore
 import com.example.notifications.DecanNotificationManager
+import com.example.util.UrlValidator
 import com.example.ui.components.NotificationCenterSheet
 import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.screens.DiscoverScreen
@@ -240,7 +244,7 @@ private fun GuestDecanApp(
   val searchViewModel: SearchViewModel =
     viewModel(
       key = "search_guest",
-      factory = viewModelFactory { initializer { SearchViewModel(catalogRepository) } },
+      factory = viewModelFactory { initializer { SearchViewModel(catalogRepository, settingsRepository) } },
     )
   val updateViewModel: UpdateViewModel =
     viewModel(
@@ -304,6 +308,28 @@ private fun GuestDecanApp(
     onRemoveLibraryMovie = { movieId, title ->
       notify(localLibraryStore.removeMovie(movieId, title))
     },
+    onRestoreBackup = { payload, store ->
+      scope.launch {
+        val summary =
+          BackupExportImportManager.restoreBackup(
+            payload = payload,
+            settingsRepo = settingsRepository,
+            progressStore = store,
+            saveLibraryEntry = { entry ->
+              localLibraryStore.saveEntryDetails(
+                entry.toMovie(),
+                entry.watchStatusEnum(),
+                entry.favorite,
+                entry.personalRating.toInt(),
+                entry.personalNote.orEmpty(),
+              )
+            },
+          )
+        notify(
+          "Restored ${summary.restoredLibraryItems} watchlist item(s) & ${summary.restoredProgressItems} progress item(s)"
+        )
+      }
+    },
     onSignOut = null,
     onAuthSuccess = onAuthSuccess,
   )
@@ -335,7 +361,7 @@ private fun AuthenticatedDecanApp(
   val searchViewModel: SearchViewModel =
     viewModel(
       key = "search_${user.uid}",
-      factory = viewModelFactory { initializer { SearchViewModel(catalogRepository) } },
+      factory = viewModelFactory { initializer { SearchViewModel(catalogRepository, settingsRepository) } },
     )
   val updateViewModel: UpdateViewModel =
     viewModel(
@@ -432,11 +458,15 @@ private fun AuthenticatedDecanApp(
     },
     onSaveEntryDetails = libraryViewModel::saveEntryDetails,
     onRemoveLibraryMovie = libraryViewModel::removeMovie,
+    onRestoreBackup = { payload, store ->
+      libraryViewModel.restoreBackup(payload, settingsRepository, store)
+    },
     onSignOut = {
       settingsRepository.setSkippedSignIn(true)
       signOut(
         credentialManager = credentialManager,
         scope = scope,
+        context = context,
       )
     },
     onAuthSuccess = {},
@@ -472,6 +502,7 @@ private fun DecanMainShell(
   onToggleFavorite: (SavedMovieEntry) -> Unit,
   onSaveEntryDetails: (Movie, WatchStatus, Boolean, Int, String) -> Unit,
   onRemoveLibraryMovie: (String, String) -> Unit,
+  onRestoreBackup: (BackupPayload, PlaybackProgressStore) -> Unit = { _, _ -> },
   onSignOut: (() -> Unit)?,
   onAuthSuccess: () -> Unit,
 ) {
@@ -714,6 +745,7 @@ private fun DecanMainShell(
                 savedLibraryMap = savedLibraryMap,
                 continueWatching = continueWatching,
                 unreadNotifications = unreadNotifications,
+                reducedMotion = appSettings.reducedMotion,
                 onRefresh = discoverViewModel::refreshCatalog,
                 onSelectMediaFilter = discoverViewModel::selectMediaFilter,
                 onSelectGenre = discoverViewModel::selectGenre,
@@ -760,6 +792,16 @@ private fun DecanMainShell(
                     }
                   }
                 },
+                onMarkContinueWatchingWatched = { cw ->
+                  progressStore.markAsWatched(
+                    movieId = cw.movieId,
+                    title = cw.title,
+                    season = cw.season,
+                    episode = cw.episode,
+                    localUri = cw.localUri,
+                  )
+                  onNotify("Marked \"${cw.title}\" watched")
+                },
                 onRemoveContinueWatching = progressStore::removeProgress,
                 onToggleWatchlist = onToggleQuickWatchlist,
                 onLoadMore = discoverViewModel::loadMoreForActiveFilter,
@@ -789,6 +831,12 @@ private fun DecanMainShell(
                 },
                 onSelectGenre = searchViewModel::selectGenre,
                 onSelectSort = searchViewModel::selectSortOption,
+                onSelectMediaType = searchViewModel::selectMediaTypeFilter,
+                onSelectYearFilter = searchViewModel::selectYearFilter,
+                onSelectMinRating = searchViewModel::selectMinRating,
+                onRemoveRecentSearch = searchViewModel::removeRecentSearch,
+                onClearRecentSearches = searchViewModel::clearRecentSearches,
+                onResetAllFilters = searchViewModel::resetAllFilters,
                 onOpenMovie = { movie -> openDirectStream(movie) },
                 onToggleWatchlist = onToggleQuickWatchlist,
                 modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
@@ -874,8 +922,32 @@ private fun DecanMainShell(
                 onSetAutoLoadSubtitles = settingsRepository::setAutoLoadSubtitles,
                 onSetDefaultPlaybackSpeed = settingsRepository::setDefaultPlaybackSpeed,
                 onSetAllowMeteredDownloads = settingsRepository::setAllowMeteredDownloads,
+                onSetAllowRoamingDownloads = settingsRepository::setAllowRoamingDownloads,
                 onSetIncludeSubtitlesInBatch = settingsRepository::setIncludeSubtitlesInBatch,
                 onSetStorageLocation = settingsRepository::setStorageLocation,
+                onSetCacheBudgetMb = { budgetMb ->
+                  settingsRepository.setCacheBudgetMb(budgetMb)
+                  MediaResourceCacheManager.installCoilImageLoader(
+                    context = context,
+                    budgetMb = budgetMb,
+                    forceReinstall = true,
+                  )
+                },
+                onClearCaches = {
+                  MediaResourceCacheManager.clearAllCaches(context)
+                  catalogRepository.clearCachedCatalog()
+                  onNotify("Cleared image & catalog caches")
+                },
+                onSetReducedMotion = settingsRepository::setReducedMotion,
+                onExportBackupJson = {
+                  val entries = (libraryState as? LibraryUiState.Success)?.entries.orEmpty()
+                  BackupExportImportManager.serializeBackup(entries, continueWatching, appSettings)
+                },
+                onImportBackupJson = { rawJson ->
+                  BackupExportImportManager.parseBackup(rawJson)
+                    .onSuccess { payload -> onRestoreBackup(payload, progressStore) }
+                    .onFailure { err -> onNotify(err.message ?: "Invalid backup JSON file") }
+                },
                 onSetEnableDownloadNotifications = settingsRepository::setEnableDownloadNotifications,
                 onSetEnableReleaseNotifications = settingsRepository::setEnableReleaseNotifications,
                 onSetEnableTrendingNotifications = settingsRepository::setEnableTrendingNotifications,
@@ -942,6 +1014,7 @@ private fun DecanMainShell(
                 savedLibraryMap = savedLibraryMap,
                 catalogRepository = catalogRepository,
                 allowMeteredDownloads = appSettings.allowMeteredDownloads,
+                allowRoamingDownloads = appSettings.allowRoamingDownloads,
                 includeSubtitlesInBatch = appSettings.includeSubtitlesInBatch,
                 storageLocation = appSettings.storageLocation,
                 onChangeStorageLocation = settingsRepository::setStorageLocation,
@@ -1037,6 +1110,10 @@ private fun DecanMainShell(
                   }
                 },
                 onToggleWatchlist = onToggleQuickWatchlist,
+                onSetSubtitleOffsetMs = settingsRepository::setSubtitleOffsetMs,
+                onSetSubtitleFontScale = settingsRepository::setSubtitleFontScale,
+                onSetSubtitleTextColorArgb = settingsRepository::setSubtitleTextColorArgb,
+                onSetSubtitleBgOpacity = settingsRepository::setSubtitleBgOpacity,
                 onNotify = onNotify,
               )
             }
@@ -1094,6 +1171,10 @@ private fun DecanMainShell(
                 },
                 onToggleWatchlist = onToggleQuickWatchlist,
                 onSaveFavorite = onSaveEntryDetails,
+                onSetSubtitleOffsetMs = settingsRepository::setSubtitleOffsetMs,
+                onSetSubtitleFontScale = settingsRepository::setSubtitleFontScale,
+                onSetSubtitleTextColorArgb = settingsRepository::setSubtitleTextColorArgb,
+                onSetSubtitleBgOpacity = settingsRepository::setSubtitleBgOpacity,
                 onNotify = onNotify,
               )
             }
@@ -1118,9 +1199,11 @@ private fun DecanMainShell(
             onNotify = onNotify,
           )
         } else {
-          runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl)))
-          }.onFailure { onNotify("Could not open release page") }
+          UrlValidator.openExternalUrl(
+            context = context,
+            rawUrl = release.htmlUrl,
+            requireGitHubUpdateHost = true,
+          ).onFailure { onNotify(it.message ?: "Could not open release page") }
         }
       },
       onInstallUpdate = { apkPath ->
@@ -1164,9 +1247,8 @@ private fun DecanMainShell(
             if (tab != null) navigateTopTab(tab)
           }
           !item.externalUrl.isNullOrBlank() -> {
-            runCatching {
-              context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.externalUrl)))
-            }
+            UrlValidator.openExternalUrl(context, item.externalUrl)
+              .onFailure { onNotify(it.message ?: "Blocked unsafe URL") }
           }
         }
       },

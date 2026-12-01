@@ -16,4 +16,8 @@
     <string name="empty_library_subtitle">Add movies from Discover or Search to save them locally to My Watchlist, star favorites, and back up to the cloud.</string>
     <string name="explore_movies">Explore Movies</string>
     <string name="search_placeholder">Search titles, directors, genres…</string>
+    <string name="sign_in_unavailable">Sign-in unavailable in this build</string>
+    <string name="storage_permission_required">Storage permission is required on Android 7–9 to save downloads to the public Downloads folder.</string>
+    <string name="diagnostics_title">Diagnostics &amp; Crash Log</string>
 </resources>
+

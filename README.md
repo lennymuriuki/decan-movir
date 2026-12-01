@@ -20,18 +20,19 @@
 
 1. **Windows Desktop (`windows-latest` CI)**:
    - Every push/PR runs `.github/workflows/windows-desktop-build.yml` to test and build **`Decan-Movie-Setup.exe`**, **`Decan-Movie-Setup.msi`**, and **`Decan-Movie-Portable.zip`**.
-   - Tagging a release (`v*` or `win-v*`) or triggering **Release Decan Movie Windows Desktop** attaches the Windows installers, portable ZIP, and `windows-checksums-sha256.txt` to the GitHub Release alongside the Android APKs.
+   - Tagging a release (`v*`) triggers the Android release followed by **Release Decan Movie Windows Desktop** (`workflow_run`), which attaches the Windows installers, portable ZIP, and `windows-checksums-sha256.txt` to the GitHub Release alongside the signed Android release APK & AAB.
 2. **Android APK (`ubuntu-latest` CI)**:
    - Open **Actions → Build Decan Movie APK** to download **`decan-movie-debug-apk`** from workflow artifacts.
-   - Tag and push a version (`git tag v1.1.0 && git push origin v1.1.0`), **or** open **Actions → Release Decan Movie → Run workflow** to publish `decan-movie-<tag>-debug.apk` (plus signed Release APK & AAB when signing secrets are configured).
+   - Tag and push a version (`git tag v1.1.0 && git push origin v1.1.0`), **or** open **Actions → Release Decan Movie → Run workflow** to publish the signed release APK (`decan-movie-<tag>-release.apk`) and AAB (`decan-movie-<tag>.aab`), with a secondary `-debug.apk` asset.
 
-> **Note on Firebase & Google Sign-In (Android):** Pushing from AI Studio omits `app/google-services.json` by default. Workflows still compile working APKs and Windows installers without it; add a repository secret named **`GOOGLE_SERVICES_JSON`** if you want Google Sign-In & Firestore sync in CI-built Android APKs.
+> **Note on Firebase & Google Sign-In (Android):** `app/google-services.json` is excluded from the repository (`.gitignore`). Local and CI builds without `GOOGLE_SERVICES_JSON` still compile cleanly using a fallback placeholder resource, and Google Sign-In reports *"Sign-in unavailable in this build"*. Provide the repository secret **`GOOGLE_SERVICES_JSON`** to enable Google Sign-In and Firestore cloud sync in CI builds.
 
 ---
 
 ## Integrated Features & APIs
 
-- **Dedicated Theater Player**: Portrait/landscape on Android; resizable widescreen + fullscreen (`F`/`F11`) on Windows Desktop with `-10s`/`+10s` seek, Next/Prev Episode, synchronized `.srt` Closed Captions (`CC`), resolution switcher (`1080p`/`720p`/`480p`), speed (`0.5x–2.0x`), Fit/Fill/16:9/21:9 aspect modes, audio dubs, and local/external playback.
+- **Dedicated Theater Player**: Powered by AndroidX Media3 (`ExoPlayer`) on Android and JavaFX / optional `libvlc` (`vlcj`) on Windows Desktop with `-10s`/`+10s` seek, Next/Prev Episode, synchronized `.srt` Closed Captions (`CC`) with custom styling & timing offset, resolution/track switcher, speed (`0.5x–2.0x`), Fit/Fill/16:9/21:9 aspect modes, PiP, and external player handoff.
 - **TikTok-Style Vertical Drama Player**: Dedicated vertical swipe feed exclusively for episodic dramas (`DramaExperienceDetector`), retaining per-episode resume timestamps and preloading upcoming episodes.
-- **Structured Offline Downloads**: Automatically saves downloads under `Downloads/DecanMovie/<Movies|Series|Anime|Dramas>/<Title>/Season XX/` alongside matching `.srt` subtitle files.
-- **MovieBox Mobile & H5 BFF + Jikan/AniList/TVMaze + iTunes**: Multi-source catalog discovery, Top Rankings, genre/region filters, recommendations, and fast multi-provider search.
+- **Structured Offline Downloads**: Automatically saves downloads under `Downloads/DecanMovie/<Movies|Series|Anime|Dramas>/<Title>/Season XX/` alongside matching `.srt` subtitle files via WorkManager resumable HTTP `Range` downloads.
+- **TMDb (Optional Debug Token or Server Proxy) + Jikan/AniList/TVMaze + iTunes**: Multi-source catalog discovery, Top Rankings, genre/region filters, 6-hour disk-cached rails, recommendations, and fast multi-provider search (with third-party stream sources disabled by default behind `ENABLE_THIRD_PARTY_SOURCES=false`).
+

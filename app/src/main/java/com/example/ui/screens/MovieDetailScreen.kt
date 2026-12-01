@@ -91,7 +91,7 @@ fun MovieDetailScreen(
   catalogRepository: MovieCatalogRepository,
   allowMeteredDownloads: Boolean,
   includeSubtitlesInBatch: Boolean,
-  storageLocation: DownloadStorageLocation = DownloadStorageLocation.DEVICE_ROOT,
+  storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
   onChangeStorageLocation: (DownloadStorageLocation) -> Unit = {},
   notifyDownloads: Boolean = true,
   isSaving: Boolean,
@@ -105,6 +105,7 @@ fun MovieDetailScreen(
   onSaveEntry: (Movie, WatchStatus, Boolean, Int, String) -> Unit,
   onRemoveEntry: (String, String) -> Unit,
   modifier: Modifier = Modifier,
+  allowRoamingDownloads: Boolean = false,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -169,11 +170,15 @@ fun MovieDetailScreen(
           dubs = rich.dubs
           seasons = rich.seasons
           val mergedMovie =
-            bridged!!.copy(
-              detailPath = rich.detailPath.ifBlank { bridged.detailPath },
-              posterUrl = bridged.posterUrl.ifBlank { rich.movie.posterUrl },
-              backdropUrl = bridged.backdropUrl.ifBlank { rich.movie.backdropUrl },
-            )
+            if (bridged != null) {
+              bridged.copy(
+                detailPath = rich.detailPath.ifBlank { bridged.detailPath },
+                posterUrl = bridged.posterUrl.ifBlank { rich.movie.posterUrl },
+                backdropUrl = bridged.backdropUrl.ifBlank { rich.movie.backdropUrl },
+              )
+            } else {
+              rich.movie
+            }
           movie = mergedMovie
           if (rich.seasons.isNotEmpty()) {
             val firstSeason = rich.seasons.first()
@@ -455,8 +460,11 @@ fun MovieDetailScreen(
         }
 
         if (activeMovie.subjectId.isNotBlank()) {
+          val streamOnlyMovie =
+            seasons.isEmpty() && streams.isNotEmpty() && streams.none { it.isPlayableDirect }
           FilledTonalButton(
             onClick = { showBatchSheet = true },
+            enabled = !streamOnlyMovie,
             shape = MaterialTheme.shapes.large,
             modifier = Modifier.weight(1f).height(52.dp).testTag("detail_batch_download_button"),
           ) {
@@ -466,7 +474,10 @@ fun MovieDetailScreen(
               modifier = Modifier.size(18.dp),
             )
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Batch DL", style = MaterialTheme.typography.labelLarge)
+            Text(
+              text = if (streamOnlyMovie) "Stream-Only" else "Batch DL",
+              style = MaterialTheme.typography.labelLarge,
+            )
           }
         }
       }
@@ -585,6 +596,7 @@ fun MovieDetailScreen(
       storageLocation = storageLocation,
       onChangeStorageLocation = onChangeStorageLocation,
       notifyDownloads = notifyDownloads,
+      allowRoaming = allowRoamingDownloads,
       onDismiss = { showBatchSheet = false },
       onNotify = onNotify,
     )

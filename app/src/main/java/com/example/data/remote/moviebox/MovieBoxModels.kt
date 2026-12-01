@@ -33,7 +33,11 @@ data class MovieBoxStream(
   val headers: Map<String, String> = emptyMap(),
 ) {
   val isPlayableDirect: Boolean
-    get() = !format.equals("DASH", ignoreCase = true) && !url.contains(".mpd", ignoreCase = true)
+    get() =
+      !format.equals("DASH", ignoreCase = true) &&
+        !format.equals("HLS", ignoreCase = true) &&
+        !url.contains(".mpd", ignoreCase = true) &&
+        !url.contains(".m3u8", ignoreCase = true)
 }
 
 @Immutable

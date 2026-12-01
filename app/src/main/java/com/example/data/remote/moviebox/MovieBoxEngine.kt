@@ -834,9 +834,10 @@ class MovieBoxEngine(
         val raw =
           apiRequest("GET", nativeUrl).optJSONObject("data")?.optJSONArray("streams")
         if (raw != null && raw.length() > 0) {
-          resolvedStreamId = raw.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
-          if (!resolvedStreamId.isNullOrBlank()) {
-            streamIdCache["${subjectId}_${season}_${episode}"] = resolvedStreamId!!
+          val fetchedId = raw.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
+          if (fetchedId != null) {
+            resolvedStreamId = fetchedId
+            streamIdCache["${subjectId}_${season}_${episode}"] = fetchedId
           }
         }
       }

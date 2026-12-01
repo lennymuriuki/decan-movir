@@ -249,14 +249,10 @@ fun AuthScreen(
         ) {
           OutlinedButton(
             onClick = {
-              runCatching {
-                context.startActivity(
-                  android.content.Intent(
-                    android.content.Intent.ACTION_VIEW,
-                    android.net.Uri.parse("https://www.decankonnect.co.ke/"),
-                  )
-                )
-              }
+              com.example.util.UrlValidator.openExternalUrl(
+                context = context,
+                rawUrl = "https://www.decankonnect.co.ke/",
+              )
             },
             shape = MaterialTheme.shapes.medium,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -269,14 +265,10 @@ fun AuthScreen(
           }
           OutlinedButton(
             onClick = {
-              runCatching {
-                context.startActivity(
-                  android.content.Intent(
-                    android.content.Intent.ACTION_VIEW,
-                    android.net.Uri.parse("https://chat.whatsapp.com/GEIVBf7Mx21EBqZn2FOaHF"),
-                  )
-                )
-              }
+              com.example.util.UrlValidator.openExternalUrl(
+                context = context,
+                rawUrl = "https://chat.whatsapp.com/GEIVBf7Mx21EBqZn2FOaHF",
+              )
             },
             shape = MaterialTheme.shapes.medium,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

@@ -39,6 +39,9 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
+import com.example.data.firebase.FirestoreClientProvider
+import com.example.data.settings.LocalLibraryStore
+import com.example.data.settings.PlaybackProgressStore
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -53,11 +56,23 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
+internal const val PLACEHOLDER_WEB_CLIENT_ID = "YOUR_DEFAULT_WEB_CLIENT_ID"
+
+internal fun isUsableWebClientId(raw: String?): Boolean {
+  val trimmed = raw?.trim().orEmpty()
+  return trimmed.isNotBlank() &&
+    trimmed != PLACEHOLDER_WEB_CLIENT_ID &&
+    !trimmed.startsWith("YOUR_", ignoreCase = true)
+}
+
 private fun resolveDefaultWebClientId(context: Context): String? =
   runCatching { context.getString(R.string.default_web_client_id) }
     .getOrNull()
     ?.trim()
-    ?.takeIf { it.isNotBlank() }
+    ?.takeIf(::isUsableWebClientId)
+
+fun isGoogleSignInConfigured(context: Context): Boolean =
+  FirebaseApp.getApps(context).isNotEmpty() && resolveDefaultWebClientId(context) != null
 
 fun attemptAutoSignIn(
   context: Context,
@@ -184,13 +199,13 @@ fun onGoogleSignInClicked(
   onAuthCancelled: () -> Unit = {},
 ) {
   if (FirebaseApp.getApps(context).isEmpty()) {
-    onAuthError("Cloud Sign-In is currently unavailable in this build.")
+    onAuthError("Sign-in unavailable in this build")
     return
   }
   val clientId =
     resolveDefaultWebClientId(context)
       ?: run {
-        onAuthError("Google Sign-In configuration is unavailable in this build.")
+        onAuthError("Sign-in unavailable in this build")
         return
       }
   val activityContext = context.findActivity()
@@ -234,6 +249,7 @@ fun onGoogleSignInClicked(
 fun signOut(
   credentialManager: CredentialManager,
   scope: CoroutineScope,
+  context: Context? = null,
   onSignOutComplete: () -> Unit = {},
 ) {
   scope.launch {
@@ -242,10 +258,15 @@ fun signOut(
         credentialManager.clearCredentialState(ClearCredentialStateRequest())
       } catch (e: Exception) {
         Log.w("Auth", "Failed to clear credential state: ${e.message}")
-      } finally {
-        Firebase.auth.signOut()
-        onSignOutComplete()
       }
+      runCatching { Firebase.auth.signOut() }
+      if (context != null) {
+        val appCtx = context.applicationContext
+        runCatching { LocalLibraryStore(appCtx).clearAll() }
+        runCatching { PlaybackProgressStore(appCtx).clearAllUserProgress() }
+        runCatching { FirestoreClientProvider.clearCacheAndTerminate(appCtx) }
+      }
+      onSignOutComplete()
     }
   }
 }

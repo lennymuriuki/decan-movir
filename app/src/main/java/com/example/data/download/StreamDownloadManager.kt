@@ -1,8 +1,10 @@
 package com.example.data.download
 
+import android.Manifest
 import android.app.DownloadManager
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.database.Cursor
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
@@ -12,12 +14,14 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.LruCache
 import androidx.compose.runtime.Immutable
+import androidx.core.content.ContextCompat
 import com.example.data.remote.moviebox.MovieBoxStream
 import com.example.data.remote.moviebox.MovieBoxSubtitle
 import com.example.data.remote.moviebox.SrtParser
 import com.example.data.remote.moviebox.SubtitleCue
 import com.example.data.settings.DownloadStorageLocation
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -47,6 +51,7 @@ data class DownloadTaskInfo(
   val genre: String = "",
   val releaseYear: String = "",
   val qualityLabel: String = "",
+  val isWorkManaged: Boolean = false,
 ) {
   val isCompleted: Boolean
     get() = status == DownloadManager.STATUS_SUCCESSFUL
@@ -89,7 +94,12 @@ data class DownloadTaskInfo(
     get() = posterUrl.ifBlank { backdropUrl }
 
   val cleanDisplayTitle: String
-    get() = title.substringBefore(" • S").substringBefore(" (").trim().ifBlank { folderName.replace("_", " ") }
+    get() =
+      title
+        .substringBefore(" • S")
+        .substringBefore(" (")
+        .trim()
+        .ifBlank { folderName.replace("_", " ") }
 }
 
 @Immutable
@@ -116,6 +126,7 @@ data class DownloadFolderSummary(
 data class BatchEnqueueSummary(
   val queuedFiles: Int,
   val failedFiles: Int,
+  val errorMessage: String? = null,
 )
 
 object StreamDownloadManager {
@@ -123,6 +134,44 @@ object StreamDownloadManager {
   private val EPISODE_TAG_REGEX = Regex("S(\\d{1,2})E(\\d{1,3})", RegexOption.IGNORE_CASE)
   private val QUALITY_REGEX = Regex("\\((\\d{3,4}[pP]|4K|HD|SD)\\)")
   private val frameThumbnailCache = LruCache<String, Bitmap>(24)
+
+  fun requiresLegacyStoragePermission(storageLocation: DownloadStorageLocation): Boolean =
+    Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+      storageLocation != DownloadStorageLocation.APP_PRIVATE
+
+  fun hasLegacyStoragePermission(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) return true
+    return ContextCompat.checkSelfPermission(
+      context,
+      Manifest.permission.WRITE_EXTERNAL_STORAGE,
+    ) == PackageManager.PERMISSION_GRANTED
+  }
+
+  internal fun detectVideoExtAndMime(
+    relativePath: String = "",
+    localUri: String = "",
+    columnMediaType: String? = null,
+    displayName: String? = null,
+  ): Pair<String, String> {
+    val cleanMime = columnMediaType?.trim()?.lowercase(Locale.US).orEmpty()
+    val candidates = listOfNotNull(displayName, relativePath, localUri)
+    val isMkv =
+      cleanMime.contains("matroska") ||
+        cleanMime == "video/x-matroska" ||
+        candidates.any { it.endsWith(".mkv", ignoreCase = true) }
+    val isWebm =
+      cleanMime == "video/webm" ||
+        candidates.any { it.endsWith(".webm", ignoreCase = true) }
+    val isMov =
+      cleanMime == "video/quicktime" ||
+        candidates.any { it.endsWith(".mov", ignoreCase = true) }
+    return when {
+      isMkv -> "mkv" to "video/x-matroska"
+      isWebm -> "webm" to "video/webm"
+      isMov -> "mov" to "video/quicktime"
+      else -> "mp4" to "video/mp4"
+    }
+  }
 
   internal fun buildRelativeMediaPath(
     movieTitle: String,
@@ -158,7 +207,10 @@ object StreamDownloadManager {
     }
   }
 
-  fun enqueueStreamDownload(
+  /**
+   * Enqueues a resumable WorkManager-backed download with HTTP Range resume support (U2).
+   */
+  fun enqueueWorkStreamDownload(
     context: Context,
     movieTitle: String,
     stream: MovieBoxStream,
@@ -166,7 +218,8 @@ object StreamDownloadManager {
     episode: Int = 0,
     isSeries: Boolean = (season > 0 && episode > 0),
     allowMetered: Boolean = true,
-    storageLocation: DownloadStorageLocation = DownloadStorageLocation.DEVICE_ROOT,
+    allowRoaming: Boolean = false,
+    storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
     movieId: String = "",
     posterUrl: String = "",
     backdropUrl: String = "",
@@ -175,9 +228,16 @@ object StreamDownloadManager {
     releaseYear: String = "",
   ): Result<Long> =
     runCatching {
-      val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-      val ext =
-        if (stream.format.equals("MKV", ignoreCase = true)) "mkv" else "mp4"
+      require(stream.isPlayableDirect) {
+        "Stream-only (${stream.format}) feeds cannot be downloaded as a single file."
+      }
+      if (requiresLegacyStoragePermission(storageLocation) && !hasLegacyStoragePermission(context)) {
+        throw SecurityException(
+          "Storage permission required on Android 9 and below. Grant permission or choose App Folder."
+        )
+      }
+      val ext = if (stream.format.equals("MKV", ignoreCase = true)) "mkv" else "mp4"
+      val mime = if (ext == "mkv") "video/x-matroska" else "video/mp4"
       val relPath =
         buildRelativeMediaPath(
           movieTitle = movieTitle,
@@ -186,7 +246,109 @@ object StreamDownloadManager {
           episode = episode,
           suffix = stream.quality.replace(" ", "_"),
           extension = ext,
-          storeInRoot = storageLocation == DownloadStorageLocation.DEVICE_ROOT,
+          storeInRoot = false,
+        )
+      val labelEp = if (season > 0 && episode > 0) " • S${season}E${episode}" else ""
+      val id = WorkDownloadStore.nextTaskId(context)
+      val task =
+        DownloadTaskInfo(
+          id = id,
+          title = "$movieTitle$labelEp (${stream.quality})",
+          description = "Decan Movie • ${stream.format} • $relPath",
+          status = DownloadManager.STATUS_PENDING,
+          statusLabel = "Queued",
+          reasonHint = null,
+          bytesDownloaded = 0L,
+          totalBytes = -1L,
+          progressFraction = 0f,
+          localUri = null,
+          mimeType = mime,
+          folderName = sanitizeFolderName(movieTitle),
+          isSeriesFolder = isSeries || (season > 0 && episode > 0),
+          seasonNumber = season,
+          episodeNumber = episode,
+          relativePath = relPath,
+          movieId = movieId,
+          posterUrl = posterUrl,
+          backdropUrl = backdropUrl,
+          mediaType = mediaType,
+          genre = genre,
+          releaseYear = releaseYear,
+          qualityLabel = stream.quality,
+          isWorkManaged = true,
+        )
+      val record =
+        WorkDownloadRecord(
+          task = task,
+          url = stream.url,
+          storageLocation = storageLocation,
+          allowMetered = allowMetered,
+          allowRoaming = allowRoaming,
+          headers = stream.headers,
+          cookie = stream.cookie,
+        )
+      WorkDownloadStore.saveRecord(context, record)
+      DownloadWorker.enqueueOrResume(context, record)
+      id
+    }
+
+  fun enqueueStreamDownload(
+    context: Context,
+    movieTitle: String,
+    stream: MovieBoxStream,
+    season: Int = 0,
+    episode: Int = 0,
+    isSeries: Boolean = (season > 0 && episode > 0),
+    allowMetered: Boolean = true,
+    allowRoaming: Boolean = false,
+    storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
+    movieId: String = "",
+    posterUrl: String = "",
+    backdropUrl: String = "",
+    mediaType: String = if (isSeries) "Series" else "Movie",
+    genre: String = "",
+    releaseYear: String = "",
+    useWorkManager: Boolean = true,
+  ): Result<Long> {
+    if (useWorkManager) {
+      return enqueueWorkStreamDownload(
+        context = context,
+        movieTitle = movieTitle,
+        stream = stream,
+        season = season,
+        episode = episode,
+        isSeries = isSeries,
+        allowMetered = allowMetered,
+        allowRoaming = allowRoaming,
+        storageLocation = storageLocation,
+        movieId = movieId,
+        posterUrl = posterUrl,
+        backdropUrl = backdropUrl,
+        mediaType = mediaType,
+        genre = genre,
+        releaseYear = releaseYear,
+      )
+    }
+    return runCatching {
+      require(stream.isPlayableDirect) {
+        "Stream-only (${stream.format}) feeds cannot be downloaded as a single file."
+      }
+      if (requiresLegacyStoragePermission(storageLocation) && !hasLegacyStoragePermission(context)) {
+        throw SecurityException(
+          "Storage permission required on Android 9 and below. Grant permission or choose App Folder."
+        )
+      }
+      val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+      val ext = if (stream.format.equals("MKV", ignoreCase = true)) "mkv" else "mp4"
+      val relPath =
+        buildRelativeMediaPath(
+          movieTitle = movieTitle,
+          isSeries = isSeries,
+          season = season,
+          episode = episode,
+          suffix = stream.quality.replace(" ", "_"),
+          extension = ext,
+          storeInRoot = false,
         )
       val labelEp = if (season > 0 && episode > 0) " • S${season}E${episode}" else ""
 
@@ -199,7 +361,7 @@ object StreamDownloadManager {
             DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
           )
           .setAllowedOverMetered(allowMetered)
-          .setAllowedOverRoaming(allowMetered)
+          .setAllowedOverRoaming(allowRoaming)
 
       applyDestination(context, request, storageLocation, relPath)
 
@@ -227,6 +389,7 @@ object StreamDownloadManager {
       )
       id
     }
+  }
 
   fun enqueueSubtitleDownload(
     context: Context,
@@ -236,7 +399,8 @@ object StreamDownloadManager {
     episode: Int = 0,
     isSeries: Boolean = (season > 0 && episode > 0),
     allowMetered: Boolean = true,
-    storageLocation: DownloadStorageLocation = DownloadStorageLocation.DEVICE_ROOT,
+    allowRoaming: Boolean = false,
+    storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
     movieId: String = "",
     posterUrl: String = "",
     backdropUrl: String = "",
@@ -245,6 +409,11 @@ object StreamDownloadManager {
     releaseYear: String = "",
   ): Result<Long> =
     runCatching {
+      if (requiresLegacyStoragePermission(storageLocation) && !hasLegacyStoragePermission(context)) {
+        throw SecurityException(
+          "Storage permission required on Android 9 and below to save subtitles to shared storage."
+        )
+      }
       val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
       val langTag = sanitizeFilename(subtitle.language).take(24)
       val relPath =
@@ -255,7 +424,7 @@ object StreamDownloadManager {
           episode = episode,
           suffix = langTag,
           extension = "srt",
-          storeInRoot = storageLocation == DownloadStorageLocation.DEVICE_ROOT,
+          storeInRoot = false,
         )
       val labelEp = if (season > 0 && episode > 0) " • S${season}E${episode}" else ""
 
@@ -268,6 +437,7 @@ object StreamDownloadManager {
             DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
           )
           .setAllowedOverMetered(allowMetered)
+          .setAllowedOverRoaming(allowRoaming)
 
       applyDestination(context, request, storageLocation, relPath)
 
@@ -298,8 +468,6 @@ object StreamDownloadManager {
     relativePath: String,
   ) {
     when (location) {
-      DownloadStorageLocation.DEVICE_ROOT ->
-        request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, relativePath)
       DownloadStorageLocation.PUBLIC_DOWNLOADS ->
         request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, relativePath)
       DownloadStorageLocation.GALLERY_MOVIES ->
@@ -318,7 +486,8 @@ object StreamDownloadManager {
     episode: Int = 0,
     isSeries: Boolean = (season > 0 && episode > 0),
     allowMetered: Boolean = true,
-    storageLocation: DownloadStorageLocation = DownloadStorageLocation.DEVICE_ROOT,
+    allowRoaming: Boolean = false,
+    storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
     movieId: String = "",
     posterUrl: String = "",
     backdropUrl: String = "",
@@ -328,6 +497,7 @@ object StreamDownloadManager {
   ): BatchEnqueueSummary {
     var queued = 0
     var failed = 0
+    var firstError: String? = null
     streams.forEach { st ->
       if (st.isPlayableDirect) {
         enqueueStreamDownload(
@@ -338,6 +508,7 @@ object StreamDownloadManager {
           episode = episode,
           isSeries = isSeries,
           allowMetered = allowMetered,
+          allowRoaming = allowRoaming,
           storageLocation = storageLocation,
           movieId = movieId,
           posterUrl = posterUrl,
@@ -347,7 +518,12 @@ object StreamDownloadManager {
           releaseYear = releaseYear,
         )
           .onSuccess { queued++ }
-          .onFailure { failed++ }
+          .onFailure { err ->
+            failed++
+            if (firstError == null) {
+              firstError = err.message?.takeIf { it.isNotBlank() }
+            }
+          }
       }
     }
     subtitles.forEach { sub ->
@@ -359,6 +535,7 @@ object StreamDownloadManager {
         episode = episode,
         isSeries = isSeries,
         allowMetered = allowMetered,
+        allowRoaming = allowRoaming,
         storageLocation = storageLocation,
         movieId = movieId,
         posterUrl = posterUrl,
@@ -368,13 +545,42 @@ object StreamDownloadManager {
         releaseYear = releaseYear,
       )
         .onSuccess { queued++ }
-        .onFailure { failed++ }
+        .onFailure { err ->
+          failed++
+          if (firstError == null) {
+            firstError = err.message?.takeIf { it.isNotBlank() }
+          }
+        }
     }
-    return BatchEnqueueSummary(queuedFiles = queued, failedFiles = failed)
+    return BatchEnqueueSummary(
+      queuedFiles = queued,
+      failedFiles = failed,
+      errorMessage = firstError,
+    )
   }
 
-  fun queryDownloadById(context: Context, downloadId: Long): DownloadTaskInfo? =
-    runCatching {
+  fun pauseDownload(context: Context, taskId: Long) {
+    if (WorkDownloadStore.getRecord(context, taskId) != null) {
+      DownloadWorker.pause(context, taskId)
+    }
+  }
+
+  fun resumeDownload(context: Context, taskId: Long): Boolean {
+    val rec = WorkDownloadStore.getRecord(context, taskId) ?: return false
+    WorkDownloadStore.updateProgress(
+      context = context,
+      taskId = taskId,
+      status = DownloadManager.STATUS_PENDING,
+      statusLabel = "Resuming",
+      reasonHint = null,
+    )
+    DownloadWorker.enqueueOrResume(context, rec)
+    return true
+  }
+
+  fun queryDownloadById(context: Context, downloadId: Long): DownloadTaskInfo? {
+    WorkDownloadStore.getRecord(context, downloadId)?.let { return it.task }
+    return runCatching {
       val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
       val cursor = dm.query(DownloadManager.Query().setFilterById(downloadId)) ?: return null
       cursor.use { c ->
@@ -382,20 +588,25 @@ object StreamDownloadManager {
         parseCursorRow(context, dm, c)
       }
     }.getOrNull()
+  }
 
-  fun queryAllDownloads(context: Context): List<DownloadTaskInfo> =
-    runCatching {
-      val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-      val cursor = dm.query(DownloadManager.Query()) ?: return emptyList()
-      cursor.use { c ->
-        val items = mutableListOf<DownloadTaskInfo>()
-        while (c.moveToNext()) {
-          val task = parseCursorRow(context, dm, c) ?: continue
-          items.add(task)
+  fun queryAllDownloads(context: Context): List<DownloadTaskInfo> {
+    val workTasks = WorkDownloadStore.getAllTasks(context)
+    val dmTasks =
+      runCatching {
+        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val cursor = dm.query(DownloadManager.Query()) ?: return@runCatching emptyList()
+        cursor.use { c ->
+          val items = mutableListOf<DownloadTaskInfo>()
+          while (c.moveToNext()) {
+            val task = parseCursorRow(context, dm, c) ?: continue
+            items.add(task)
+          }
+          items
         }
-        items.sortedByDescending { it.id }
-      }
-    }.getOrDefault(emptyList())
+      }.getOrDefault(emptyList())
+    return (workTasks + dmTasks).sortedByDescending { it.id }
+  }
 
   fun groupIntoFolders(tasks: List<DownloadTaskInfo>): List<DownloadFolderSummary> {
     val moviesFolderItems = tasks.filter { !it.isSeriesFolder }
@@ -485,10 +696,6 @@ object StreamDownloadManager {
       }.getOrNull()
     }
 
-  /**
-   * Finds matching downloaded .srt subtitle files for an offline video URI and parses cues.
-   * Matches by exact sibling folder path, SxxExx episode code, and movie/series folder title.
-   */
   suspend fun findOfflineSubtitlesForMedia(
     context: Context,
     localUri: String,
@@ -508,12 +715,11 @@ object StreamDownloadManager {
       val videoFolder =
         matchedVideo?.folderName
           ?: sanitizeFolderName(mediaTitle.substringBefore("•").substringBefore("(").trim())
-      val normalizedVideoFolder = videoFolder.lowercase().replace(Regex("[^a-z0-9]"), "")
+      val normalizedVideoFolder = videoFolder.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
 
       val results = mutableListOf<Pair<MovieBoxSubtitle, List<SubtitleCue>>>()
       val seenUris = HashSet<String>()
 
-      // 1. Match completed .srt tasks tracked by DownloadManager
       val subTasks =
         allTasks.filter { task ->
           task.isCompleted && task.isSubtitle && !task.localUri.isNullOrBlank()
@@ -521,7 +727,7 @@ object StreamDownloadManager {
       val scoredSubs =
         subTasks.filter { sub ->
           val subEpTag = sub.episodeCode ?: extractEpisodeTag(sub.title) ?: extractEpisodeTag(sub.relativePath)
-          val subFolderNorm = sub.folderName.lowercase().replace(Regex("[^a-z0-9]"), "")
+          val subFolderNorm = sub.folderName.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
           val sameTitle =
             subFolderNorm == normalizedVideoFolder ||
               subFolderNorm.contains(normalizedVideoFolder) ||
@@ -551,18 +757,18 @@ object StreamDownloadManager {
             MovieBoxSubtitle(
               id = "local_${subTask.id}",
               language = "$lang (Offline)",
-              code = lang.take(2).lowercase(),
+              code = lang.take(2).lowercase(Locale.US),
               url = uriStr,
             ) to cues
           )
         }
       }
 
-      // 2. Fallback: scan sibling .srt files in the same directory on disk (works for file:// URIs or app-private files)
       runCatching {
         val parsedUri = Uri.parse(localUri)
-        if (parsedUri.scheme == "file" && !parsedUri.path.isNullOrBlank()) {
-          val videoFile = File(parsedUri.path!!)
+        val filePath = parsedUri.path
+        if (parsedUri.scheme == "file" && !filePath.isNullOrBlank()) {
+          val videoFile = File(filePath)
           val parentDir = videoFile.parentFile
           if (parentDir != null && parentDir.isDirectory) {
             parentDir.listFiles { f -> f.isFile && f.extension.equals("srt", ignoreCase = true) }
@@ -597,30 +803,54 @@ object StreamDownloadManager {
     localUri: String,
     folderTitle: String,
     displayTitle: String,
+    relativePathHint: String = "",
+    mimeTypeHint: String? = null,
   ): Result<Uri> =
     withContext(Dispatchers.IO) {
       runCatching {
         val srcUri = Uri.parse(localUri)
+        val filePath = srcUri.path
         val inputStream =
-          if (srcUri.scheme == "file" && !srcUri.path.isNullOrBlank()) {
-            File(srcUri.path!!).inputStream()
+          if (srcUri.scheme == "file" && !filePath.isNullOrBlank()) {
+            File(filePath).inputStream()
           } else {
             context.contentResolver.openInputStream(srcUri)
               ?: throw IllegalStateException("Unable to read downloaded file")
           }
 
+        val resolver = context.contentResolver
+        val resolverMime =
+          mimeTypeHint?.takeIf { it.isNotBlank() }
+            ?: runCatching { resolver.getType(srcUri) }.getOrNull()
+        val displayNameFromCursor =
+          if (srcUri.scheme == "content") {
+            runCatching {
+              resolver.query(srcUri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)
+                ?.use { c ->
+                  if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull()
+          } else null
+
+        val (ext, mime) =
+          detectVideoExtAndMime(
+            relativePath = relativePathHint,
+            localUri = localUri,
+            columnMediaType = resolverMime,
+            displayName = displayNameFromCursor,
+          )
         val cleanName = sanitizeFilename(displayTitle)
         val folder = sanitizeFolderName(folderTitle)
-        val ext = if (localUri.endsWith(".mkv", ignoreCase = true)) "mkv" else "mp4"
-        val mime = if (ext == "mkv") "video/x-matroska" else "video/mp4"
-        val resolver = context.contentResolver
 
         val values =
           ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, "$cleanName.$ext")
             put(MediaStore.Video.Media.MIME_TYPE, mime)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-              put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/DecanMovie/$folder")
+              put(
+                MediaStore.Video.Media.RELATIVE_PATH,
+                "${Environment.DIRECTORY_MOVIES}/DecanMovie/$folder",
+              )
               put(MediaStore.Video.Media.IS_PENDING, 1)
             }
           }
@@ -629,26 +859,33 @@ object StreamDownloadManager {
           resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
             ?: throw IllegalStateException("Could not create Gallery entry")
 
-        inputStream.use { input ->
-          resolver.openOutputStream(targetUri)?.use { output ->
-            input.copyTo(output, bufferSize = 32 * 1024)
-            output.flush()
-          } ?: throw IllegalStateException("Unable to write to Gallery")
-        }
+        try {
+          inputStream.use { input ->
+            resolver.openOutputStream(targetUri)?.use { output ->
+              input.copyTo(output, bufferSize = 32 * 1024)
+              output.flush()
+            } ?: throw IllegalStateException("Unable to write to Gallery")
+          }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-          val doneValues = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-          resolver.update(targetUri, doneValues, null, null)
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val doneValues = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+            resolver.update(targetUri, doneValues, null, null)
+          }
+          targetUri
+        } catch (e: Exception) {
+          // Delete orphaned pending MediaStore row on failure (Fix 19)
+          runCatching { resolver.delete(targetUri, null, null) }
+          throw e
         }
-        targetUri
       }
     }
 
   private fun readTextFromUri(context: Context, uriString: String): String? =
     runCatching {
       val uri = Uri.parse(uriString)
-      if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
-        File(uri.path!!).takeIf { it.exists() }?.readText()
+      val filePath = uri.path
+      if (uri.scheme == "file" && !filePath.isNullOrBlank()) {
+        File(filePath).takeIf { it.exists() }?.readText()
       } else {
         context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
       }
@@ -704,8 +941,10 @@ object StreamDownloadManager {
         ?: sanitizeFolderName(title.substringBefore("•").substringBefore("(").trim())
 
     val epMatch = EPISODE_TAG_REGEX.find(title) ?: EPISODE_TAG_REGEX.find(parsedRelPath)
-    val seasonNum = meta?.seasonNumber?.takeIf { it > 0 } ?: epMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-    val episodeNum = meta?.episodeNumber?.takeIf { it > 0 } ?: epMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+    val seasonNum =
+      meta?.seasonNumber?.takeIf { it > 0 } ?: epMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+    val episodeNum =
+      meta?.episodeNumber?.takeIf { it > 0 } ?: epMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
     val qualityMatch = QUALITY_REGEX.find(title)?.groupValues?.getOrNull(1)
     val qualityLabel = meta?.qualityLabel?.ifBlank { qualityMatch.orEmpty() } ?: qualityMatch.orEmpty()
 
@@ -763,20 +1002,29 @@ object StreamDownloadManager {
       movieId = meta?.movieId.orEmpty(),
       posterUrl = meta?.posterUrl.orEmpty(),
       backdropUrl = meta?.backdropUrl.orEmpty(),
-      mediaType = meta?.mediaType?.ifBlank { if (isSeries) "Series" else "Movie" }
-        ?: if (isSeries) "Series" else "Movie",
+      mediaType =
+        meta?.mediaType?.ifBlank { if (isSeries) "Series" else "Movie" }
+          ?: if (isSeries) "Series" else "Movie",
       genre = meta?.genre.orEmpty(),
       releaseYear = meta?.releaseYear.orEmpty(),
       qualityLabel = qualityLabel,
+      isWorkManaged = false,
     )
   }
 
   fun removeDownload(context: Context, vararg ids: Long): Int {
     if (ids.isEmpty()) return 0
-    val dm = runCatching { context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager }.getOrNull()
+    val workIds = ids.filter { WorkDownloadStore.getRecord(context, it) != null }
+    workIds.forEach { DownloadWorker.cancelAndDelete(context, it) }
+
+    val dmIds = ids.filterNot { it in workIds }.toLongArray()
+    if (dmIds.isEmpty()) return workIds.size
+
+    val dm =
+      runCatching { context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager }.getOrNull()
     val localFilePaths = mutableListOf<String>()
     if (dm != null) {
-      ids.forEach { id ->
+      dmIds.forEach { id ->
         runCatching {
           dm.query(DownloadManager.Query().setFilterById(id))?.use { c ->
             if (c.moveToFirst()) {
@@ -784,8 +1032,9 @@ object StreamDownloadManager {
               val uriStr = if (idxUri >= 0) c.getString(idxUri) else null
               if (!uriStr.isNullOrBlank()) {
                 val parsed = Uri.parse(uriStr)
-                if (parsed.scheme == "file" && !parsed.path.isNullOrBlank()) {
-                  localFilePaths.add(parsed.path!!)
+                val filePath = parsed.path
+                if (parsed.scheme == "file" && !filePath.isNullOrBlank()) {
+                  localFilePaths.add(filePath)
                 }
               }
             }
@@ -795,12 +1044,10 @@ object StreamDownloadManager {
     }
 
     val prefs = context.applicationContext.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
-    prefs.edit().apply { ids.forEach { remove("dl_$it") } }.apply()
+    prefs.edit().apply { dmIds.forEach { remove("dl_$it") } }.apply()
 
     val removedCount =
-      runCatching {
-        dm?.remove(*ids) ?: 0
-      }.getOrDefault(0)
+      runCatching { dm?.remove(*dmIds) ?: 0 }.getOrDefault(0)
 
     localFilePaths.forEach { path ->
       runCatching {
@@ -808,7 +1055,8 @@ object StreamDownloadManager {
         if (f.exists()) f.delete()
       }
     }
-    return if (removedCount > 0) removedCount else ids.size
+    val dmFinal = if (removedCount > 0) removedCount else dmIds.size
+    return workIds.size + dmFinal
   }
 
   private data class StoredFolderMeta(

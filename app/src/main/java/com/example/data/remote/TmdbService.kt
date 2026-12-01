@@ -37,10 +37,11 @@ class TmdbService(
       .connectionPool(ConnectionPool(8, 3, TimeUnit.MINUTES))
       .build(),
   private val tokenProvider: () -> String = { BuildConfig.TMDB_ACCESS_TOKEN },
+  private val proxyBaseUrlProvider: () -> String = { BuildConfig.TMDB_PROXY_BASE_URL },
 ) {
 
   val isConfigured: Boolean
-    get() = isValidToken(tokenProvider())
+    get() = isValidProxyUrl(proxyBaseUrlProvider()) || isValidToken(tokenProvider())
 
   suspend fun getTrendingAll(page: Int = 1): List<Movie> {
     if (!isConfigured) return emptyList()
@@ -239,18 +240,35 @@ class TmdbService(
     }
   }
 
+  private fun resolveEndpoint(pathAndQuery: String): String {
+    val cleanProxy = proxyBaseUrlProvider().trim().trimEnd('/')
+    val base =
+      if (isValidProxyUrl(cleanProxy)) cleanProxy
+      else TMDB_BASE
+    val cleanPath = if (pathAndQuery.startsWith("/")) pathAndQuery else "/$pathAndQuery"
+    return "$base$cleanPath"
+  }
+
   private fun fetchJsonObject(url: String): JSONObject? {
+    val proxyConfigured = isValidProxyUrl(proxyBaseUrlProvider())
     val token = tokenProvider().trim()
-    if (!isValidToken(token)) return null
-    val request =
+    if (!proxyConfigured && !isValidToken(token)) return null
+    val effectiveUrl =
+      if (proxyConfigured && url.startsWith(TMDB_BASE)) {
+        resolveEndpoint(url.removePrefix(TMDB_BASE))
+      } else {
+        url
+      }
+    val reqBuilder =
       Request.Builder()
-        .url(url)
-        .header("Authorization", "Bearer $token")
+        .url(effectiveUrl)
         .header("Accept", "application/json")
         .get()
-        .build()
+    if (!proxyConfigured && isValidToken(token)) {
+      reqBuilder.header("Authorization", "Bearer $token")
+    }
     return runCatching {
-      client.newCall(request).execute().use { response ->
+      client.newCall(reqBuilder.build()).execute().use { response ->
         if (!response.isSuccessful) return@use null
         val body = response.body?.string() ?: return@use null
         JSONObject(body)
@@ -260,9 +278,14 @@ class TmdbService(
 
   companion object {
     private const val TMDB_BASE = "https://api.themoviedb.org/3"
-    private const val IMAGE_POSTER_BASE = "https://image.tmdb.org/t/p/w500"
+    private const val IMAGE_POSTER_BASE = "https://image.tmdb.org/t/p/w342"
     private const val IMAGE_BACKDROP_BASE = "https://image.tmdb.org/t/p/w1280"
     const val PLACEHOLDER_TOKEN = "YOUR_TMDB_READ_ACCESS_TOKEN"
+
+    fun isValidProxyUrl(raw: String?): Boolean {
+      val trimmed = raw?.trim().orEmpty()
+      return trimmed.startsWith("https://", ignoreCase = true) && trimmed.length > 10
+    }
 
     fun isValidToken(raw: String?): Boolean {
       val trimmed = raw?.trim().orEmpty()
