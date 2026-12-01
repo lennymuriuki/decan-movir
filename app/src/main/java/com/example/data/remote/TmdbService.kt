@@ -12,6 +12,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -25,9 +26,15 @@ data class TmdbRichDetail(
 class TmdbService(
   private val client: OkHttpClient =
     OkHttpClient.Builder()
-      .connectTimeout(7, TimeUnit.SECONDS)
-      .readTimeout(12, TimeUnit.SECONDS)
-      .connectionPool(ConnectionPool(4, 3, TimeUnit.MINUTES))
+      .dispatcher(
+        Dispatcher().apply {
+          maxRequests = 48
+          maxRequestsPerHost = 12
+        }
+      )
+      .connectTimeout(5, TimeUnit.SECONDS)
+      .readTimeout(9, TimeUnit.SECONDS)
+      .connectionPool(ConnectionPool(8, 3, TimeUnit.MINUTES))
       .build(),
   private val tokenProvider: () -> String = { BuildConfig.TMDB_ACCESS_TOKEN },
 ) {
@@ -255,7 +262,7 @@ class TmdbService(
     private const val TMDB_BASE = "https://api.themoviedb.org/3"
     private const val IMAGE_POSTER_BASE = "https://image.tmdb.org/t/p/w500"
     private const val IMAGE_BACKDROP_BASE = "https://image.tmdb.org/t/p/w1280"
-    const val PLACEHOLDER_TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiI2MjBkNDY2YTdlYjJjMTVkY2IxNTdlNzkwMTZiNzU1NSIsIm5iZiI6MTc4MTE3MTMwNS45NTEsInN1YiI6IjZhMmE4NDY5ZTVkYjA2NTcxZjhlYWQ1NCIsInNjb3BlcyI6WyJhcGlfcmVhZCJdLCJ2ZXJzaW9uIjoxfQ.3NSZEDN6t2a4r8e-tuYWsf0G57ek_NpJlWUcTwgVMe8"
+    const val PLACEHOLDER_TOKEN = "YOUR_TMDB_READ_ACCESS_TOKEN"
 
     fun isValidToken(raw: String?): Boolean {
       val trimmed = raw?.trim().orEmpty()

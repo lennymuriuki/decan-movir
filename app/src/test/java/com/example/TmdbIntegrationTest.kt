@@ -191,4 +191,68 @@ class TmdbIntegrationTest {
     assertEquals("Action, Sci-Fi", merged.genre)
     assertEquals("2010", merged.releaseYear)
   }
+
+  @Test
+  fun candidateRankingAndMerge_preservesMetadataAndPicksExactYearMatch() {
+    val repo = MovieCatalogRepository(tmdbService = TmdbService(tokenProvider = { "" }))
+    val target =
+      Movie(
+        id = "tmdb_movie_693134",
+        trackId = 693134L,
+        title = "Dune: Part Two",
+        director = "Denis Villeneuve",
+        genre = "Sci-Fi, Adventure",
+        releaseYear = "2024",
+        releaseDateLabel = "2024-02-27",
+        posterUrl = "https://image.tmdb.org/t/p/w500/dune_poster.jpg",
+        backdropUrl = "https://image.tmdb.org/t/p/w1280/dune_bg.jpg",
+        previewUrl = null,
+        synopsis = "Follow the mythic journey of Paul Atreides.",
+        runtimeMinutes = 166,
+        contentRating = "MOVIE",
+        subjectId = "",
+        mediaType = "Movie",
+        imdbRating = "8.3",
+        sourceProvider = "Decan Cinema",
+      )
+    val oldVersion =
+      target.copy(
+        id = "mbox_111",
+        subjectId = "111",
+        title = "Dune Part Two Special",
+        releaseYear = "2021",
+        mediaType = "Series",
+      )
+    val exactMatch =
+      target.copy(
+        id = "mbox_222",
+        subjectId = "222",
+        title = "Dune Part Two",
+        releaseYear = "2024",
+        mediaType = "Movie",
+        detailPath = "dune-part-two-222",
+        posterUrl = "",
+        backdropUrl = "",
+      )
+
+    val chosen = repo.findBestSubjectCandidate(target, listOf(oldVersion, exactMatch))
+    assertNotNull(chosen)
+    assertEquals("222", chosen!!.subjectId)
+
+    val merged = repo.mergeWithRichDetail(target, chosen)
+    assertEquals("tmdb_movie_693134", merged.id)
+    assertEquals("222", merged.subjectId)
+    assertEquals("dune-part-two-222", merged.detailPath)
+    assertEquals("https://image.tmdb.org/t/p/w500/dune_poster.jpg", merged.posterUrl)
+    assertEquals("8.3", merged.imdbRating)
+  }
+
+  @Test
+  fun getPlayQueueCandidates_excludesCurrentMovieAndReturnsQueueItems() {
+    val repo = MovieCatalogRepository(tmdbService = TmdbService(tokenProvider = { "" }))
+    val queue = repo.getPlayQueueCandidates(excludeMovieId = "offline_1", genreHint = "Action", limit = 10)
+    assertTrue(queue.isNotEmpty())
+    assertTrue(queue.none { it.id == "offline_1" })
+    assertEquals(queue.size, queue.distinctBy { it.id }.size)
+  }
 }

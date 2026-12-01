@@ -41,12 +41,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,10 +67,16 @@ import com.example.data.remote.MovieCatalogRepository
 import com.example.data.remote.moviebox.MovieBoxSeason
 import com.example.data.remote.moviebox.MovieBoxStream
 import com.example.data.remote.moviebox.MovieBoxSubtitle
-import com.example.notifications.DecanNotificationManager
 import com.example.data.settings.DownloadStorageLocation
+import com.example.notifications.DecanNotificationManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -81,7 +89,7 @@ fun BatchDownloadSheet(
   catalogRepository: MovieCatalogRepository,
   allowMetered: Boolean,
   defaultIncludeSubs: Boolean,
-  storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
+  storageLocation: DownloadStorageLocation = DownloadStorageLocation.DEVICE_ROOT,
   onChangeStorageLocation: (DownloadStorageLocation) -> Unit = {},
   notifyDownloads: Boolean = true,
   onDismiss: () -> Unit,
@@ -92,25 +100,91 @@ fun BatchDownloadSheet(
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var chosenStorage by remember(storageLocation) { mutableStateOf(storageLocation) }
 
-  val isSeriesMode = seasons.isNotEmpty()
+  var resolvedMovie by remember(movie.id, movie.subjectId) { mutableStateOf(movie) }
+  var resolvedSeasons by remember(movie.id, seasons) { mutableStateOf(seasons) }
+  var resolvedStreams by remember(movie.id, currentStreams) { mutableStateOf(currentStreams) }
+  var resolvedSubtitles by remember(movie.id, currentSubtitles) { mutableStateOf(currentSubtitles) }
+  var isScanningStreams by remember(movie.id) { mutableStateOf(false) }
+  var scanError by remember(movie.id) { mutableStateOf<String?>(null) }
+  var rescanTrigger by remember(movie.id) { mutableIntStateOf(0) }
+
+  val isSeriesMode = resolvedSeasons.isNotEmpty()
   val isSeriesFolder =
     isSeriesMode ||
-      movie.mediaType.equals("Series", ignoreCase = true) ||
-      movie.mediaType.equals("Anime", ignoreCase = true)
+      resolvedMovie.mediaType.equals("Series", ignoreCase = true) ||
+      resolvedMovie.mediaType.equals("Anime", ignoreCase = true) ||
+      resolvedMovie.mediaType.equals("Drama", ignoreCase = true)
   var selectedSeason by remember {
-    mutableIntStateOf(if (initialSeason > 0) initialSeason else (seasons.firstOrNull()?.season ?: 1))
+    mutableIntStateOf(if (initialSeason > 0) initialSeason else (resolvedSeasons.firstOrNull()?.season ?: 1))
   }
-  val activeSeasonObj = seasons.firstOrNull { it.season == selectedSeason } ?: seasons.firstOrNull()
+  val activeSeasonObj = resolvedSeasons.firstOrNull { it.season == selectedSeason } ?: resolvedSeasons.firstOrNull()
   var selectedEpisodes by remember(selectedSeason) { mutableStateOf<Set<Int>>(emptySet()) }
   var targetQuality by remember { mutableIntStateOf(1080) }
   var includeSubtitles by remember { mutableStateOf(defaultIncludeSubs) }
 
-  val playableStreams = remember(currentStreams) { currentStreams.filter { it.isPlayableDirect } }
+  LaunchedEffect(movie.id, movie.subjectId, rescanTrigger) {
+    val needsSubject = resolvedMovie.subjectId.isBlank()
+    val needsDirectStreams = resolvedStreams.none { it.isPlayableDirect }
+    if (!needsSubject && (!needsDirectStreams && rescanTrigger == 0)) return@LaunchedEffect
+
+    isScanningStreams = true
+    scanError = null
+    if (resolvedMovie.subjectId.isBlank()) {
+      val matched = catalogRepository.resolvePlayableSubject(resolvedMovie, verifyStream = true)
+      if (matched != null) {
+        resolvedMovie = matched
+      }
+    }
+    val sid = resolvedMovie.subjectId
+    if (sid.isNotBlank()) {
+      if (resolvedSeasons.isEmpty() && !resolvedMovie.mediaType.equals("Movie", ignoreCase = true)) {
+        val rich = catalogRepository.getMovieBoxRichDetail(sid)
+        if (rich != null) {
+          resolvedMovie = catalogRepository.mergeWithRichDetail(resolvedMovie, rich.movie)
+          if (rich.seasons.isNotEmpty()) {
+            resolvedSeasons = rich.seasons
+            selectedSeason = if (initialSeason > 0) initialSeason else rich.seasons.first().season
+          }
+        }
+      }
+      val se = if (resolvedSeasons.isNotEmpty()) selectedSeason else 0
+      val ep = if (se > 0) 1 else 0
+      if (resolvedStreams.none { it.isPlayableDirect } || rescanTrigger > 0) {
+        val streamsDef = async {
+          catalogRepository.getStreams(
+            subjectId = sid,
+            season = se,
+            episode = ep,
+            detailPath = resolvedMovie.detailPath,
+            forceRefresh = rescanTrigger > 0,
+          )
+        }
+        val subsDef = async {
+          if (resolvedSubtitles.isEmpty()) catalogRepository.getSubtitles(sid, se, ep)
+          else resolvedSubtitles
+        }
+        val fetchedStreams = streamsDef.await()
+        if (fetchedStreams.isNotEmpty()) {
+          resolvedStreams = fetchedStreams
+        }
+        val fetchedSubs = subsDef.await()
+        if (fetchedSubs.isNotEmpty()) {
+          resolvedSubtitles = fetchedSubs
+        }
+      }
+    }
+    isScanningStreams = false
+    if (resolvedMovie.subjectId.isBlank() || (resolvedSeasons.isEmpty() && resolvedStreams.none { it.isPlayableDirect })) {
+      scanError = "No downloadable files found for \"${resolvedMovie.title}\" yet."
+    }
+  }
+
+  val playableStreams = remember(resolvedStreams) { resolvedStreams.filter { it.isPlayableDirect } }
   var selectedStreamUrls by remember(playableStreams) {
     mutableStateOf(playableStreams.firstOrNull()?.let { setOf(it.url) } ?: emptySet())
   }
-  var selectedSubUrls by remember(currentSubtitles) {
-    val eng = currentSubtitles.firstOrNull { it.language.contains("English", true) }
+  var selectedSubUrls by remember(resolvedSubtitles) {
+    val eng = resolvedSubtitles.firstOrNull { it.language.contains("English", true) }
     mutableStateOf(eng?.let { setOf(it.url) } ?: emptySet())
   }
 
@@ -142,7 +216,7 @@ fun BatchDownloadSheet(
             color = MaterialTheme.colorScheme.onSurface,
           )
           Text(
-            text = movie.title,
+            text = resolvedMovie.title,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -153,8 +227,14 @@ fun BatchDownloadSheet(
       }
 
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val storageHintLabel =
+          if (chosenStorage == DownloadStorageLocation.DEVICE_ROOT) {
+            "Save To: Root Directory (Download/)"
+          } else {
+            "Save To Folder (${if (isSeriesFolder) "Series/${resolvedMovie.title}" else "Movies/${resolvedMovie.title}"})"
+          }
         Text(
-          text = "Save To Folder (${if (isSeriesFolder) "Series/${movie.title}" else "Movies/${movie.title}"})",
+          text = storageHintLabel,
           style = MaterialTheme.typography.labelLarge,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -179,9 +259,24 @@ fun BatchDownloadSheet(
         }
       }
 
+      if (isScanningStreams) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+          Text(
+            text = "Scanning downloadable stream files by ID…",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+
       if (isSeriesMode && activeSeasonObj != null) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          items(seasons, key = { it.season }) { season ->
+          items(resolvedSeasons, key = { it.season }) { season ->
             FilterChip(
               selected = season.season == selectedSeason,
               onClick = { if (!isQueueing) selectedSeason = season.season },
@@ -357,6 +452,22 @@ fun BatchDownloadSheet(
             }
           }
 
+          if (playableStreams.isEmpty() && !isScanningStreams && scanError != null) {
+            Column(
+              modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Text(
+                text = scanError.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              OutlinedButton(onClick = { rescanTrigger++ }) {
+                Text("Rescan Download Mirrors")
+              }
+            }
+          }
+
           playableStreams.forEach { st ->
             val checked = st.url in selectedStreamUrls
             Row(
@@ -390,7 +501,7 @@ fun BatchDownloadSheet(
             }
           }
 
-          if (currentSubtitles.isNotEmpty()) {
+          if (resolvedSubtitles.isNotEmpty()) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(
               modifier = Modifier.fillMaxWidth(),
@@ -403,14 +514,14 @@ fun BatchDownloadSheet(
               )
               TextButton(
                 onClick = {
-                  val all = currentSubtitles.map { it.url }.toSet()
+                  val all = resolvedSubtitles.map { it.url }.toSet()
                   selectedSubUrls = if (selectedSubUrls.size == all.size) emptySet() else all
                 }
               ) {
-                Text(if (selectedSubUrls.size == currentSubtitles.size) "Clear" else "Select All")
+                Text(if (selectedSubUrls.size == resolvedSubtitles.size) "Clear" else "Select All")
               }
             }
-            currentSubtitles.forEach { sub ->
+            resolvedSubtitles.forEach { sub ->
               val checked = sub.url in selectedSubUrls
               Row(
                 modifier =
@@ -465,82 +576,102 @@ fun BatchDownloadSheet(
               isQueueing = true
               progressTotal = eps.size
               progressDone = 0
+              val gate = Semaphore(5)
+              val counterLock = Mutex()
               var queuedCount = 0
               var failedCount = 0
 
-              for (ep in eps) {
-                val streamsDef = async {
-                  catalogRepository.getStreams(movie.subjectId, selectedSeason, ep, movie.detailPath)
-                }
-                val subsDef = async {
-                  if (includeSubtitles) {
-                    catalogRepository.getSubtitles(movie.subjectId, selectedSeason, ep)
-                  } else emptyList()
-                }
-                val epStreams = streamsDef.await().filter { it.isPlayableDirect }
-                val epSubs = subsDef.await()
+              val tasks =
+                eps.map { ep ->
+                  async {
+                    gate.withPermit {
+                      val streamsDef = async {
+                        catalogRepository.getStreams(
+                          subjectId = resolvedMovie.subjectId,
+                          season = selectedSeason,
+                          episode = ep,
+                          detailPath = resolvedMovie.detailPath,
+                        )
+                      }
+                      val subsDef = async {
+                        if (includeSubtitles) {
+                          catalogRepository.getSubtitles(resolvedMovie.subjectId, selectedSeason, ep)
+                        } else emptyList()
+                      }
+                      val epStreams = streamsDef.await().filter { it.isPlayableDirect }
+                      val epSubs = subsDef.await()
 
-                val chosenStream =
-                  if (targetQuality > 0) {
-                    epStreams.firstOrNull { it.qualityValue == targetQuality }
-                      ?: epStreams.minByOrNull { kotlin.math.abs(it.qualityValue - targetQuality) }
-                      ?: epStreams.firstOrNull()
-                  } else {
-                    epStreams.firstOrNull()
+                      val chosenStream =
+                        if (targetQuality > 0) {
+                          epStreams.firstOrNull { it.qualityValue == targetQuality }
+                            ?: epStreams.minByOrNull { kotlin.math.abs(it.qualityValue - targetQuality) }
+                            ?: epStreams.firstOrNull()
+                        } else {
+                          epStreams.firstOrNull()
+                        }
+
+                      var epQueued = 0
+                      var epFailed = 0
+                      if (chosenStream != null) {
+                        StreamDownloadManager.enqueueStreamDownload(
+                          context = context,
+                          movieTitle = resolvedMovie.title,
+                          stream = chosenStream,
+                          season = selectedSeason,
+                          episode = ep,
+                          isSeries = true,
+                          allowMetered = allowMetered,
+                          storageLocation = chosenStorage,
+                          movieId = resolvedMovie.id,
+                          posterUrl = resolvedMovie.posterUrl,
+                          backdropUrl = resolvedMovie.backdropUrl,
+                          mediaType = resolvedMovie.mediaType,
+                          genre = resolvedMovie.genre,
+                          releaseYear = resolvedMovie.releaseYear,
+                        ).onSuccess { epQueued++ }.onFailure { epFailed++ }
+                      } else {
+                        epFailed++
+                      }
+
+                      if (includeSubtitles && epSubs.isNotEmpty()) {
+                        val sub =
+                          epSubs.firstOrNull { it.language.contains("English", true) } ?: epSubs.first()
+                        StreamDownloadManager.enqueueSubtitleDownload(
+                          context = context,
+                          movieTitle = resolvedMovie.title,
+                          subtitle = sub,
+                          season = selectedSeason,
+                          episode = ep,
+                          isSeries = true,
+                          allowMetered = allowMetered,
+                          storageLocation = chosenStorage,
+                          movieId = resolvedMovie.id,
+                          posterUrl = resolvedMovie.posterUrl,
+                          backdropUrl = resolvedMovie.backdropUrl,
+                          mediaType = resolvedMovie.mediaType,
+                          genre = resolvedMovie.genre,
+                          releaseYear = resolvedMovie.releaseYear,
+                        ).onSuccess { epQueued++ }
+                      }
+
+                      counterLock.withLock {
+                        queuedCount += epQueued
+                        failedCount += epFailed
+                      }
+                      withContext(Dispatchers.Main) { progressDone++ }
+                    }
                   }
-
-                if (chosenStream != null) {
-                  StreamDownloadManager.enqueueStreamDownload(
-                    context = context,
-                    movieTitle = movie.title,
-                    stream = chosenStream,
-                    season = selectedSeason,
-                    episode = ep,
-                    isSeries = true,
-                    allowMetered = allowMetered,
-                    storageLocation = chosenStorage,
-                    movieId = movie.id,
-                    posterUrl = movie.posterUrl,
-                    backdropUrl = movie.backdropUrl,
-                    mediaType = movie.mediaType,
-                    genre = movie.genre,
-                    releaseYear = movie.releaseYear,
-                  ).onSuccess { queuedCount++ }.onFailure { failedCount++ }
-                } else {
-                  failedCount++
                 }
-
-                if (includeSubtitles && epSubs.isNotEmpty()) {
-                  val sub =
-                    epSubs.firstOrNull { it.language.contains("English", true) } ?: epSubs.first()
-                  StreamDownloadManager.enqueueSubtitleDownload(
-                    context = context,
-                    movieTitle = movie.title,
-                    subtitle = sub,
-                    season = selectedSeason,
-                    episode = ep,
-                    isSeries = true,
-                    allowMetered = allowMetered,
-                    storageLocation = chosenStorage,
-                    movieId = movie.id,
-                    posterUrl = movie.posterUrl,
-                    backdropUrl = movie.backdropUrl,
-                    mediaType = movie.mediaType,
-                    genre = movie.genre,
-                    releaseYear = movie.releaseYear,
-                  ).onSuccess { queuedCount++ }
-                }
-                progressDone++
-              }
+              tasks.forEach { it.await() }
               isQueueing = false
               if (queuedCount > 0) {
                 DecanNotificationManager.notifyBatchQueued(
                   context = context,
-                  movieTitle = movie.title,
+                  movieTitle = resolvedMovie.title,
                   fileCount = queuedCount,
                   systemEnabled = notifyDownloads,
-                  imageUrl = movie.posterUrl,
-                  targetMovieId = movie.id,
+                  imageUrl = resolvedMovie.posterUrl,
+                  targetMovieId = resolvedMovie.id,
                 )
               }
               onNotify("Queued $queuedCount files to ${chosenStorage.pathHint} (${if (failedCount > 0) "$failedCount unavailable" else "ready"})")
@@ -548,11 +679,11 @@ fun BatchDownloadSheet(
             }
           } else {
             val streams = playableStreams.filter { it.url in selectedStreamUrls }
-            val subs = currentSubtitles.filter { it.url in selectedSubUrls }
+            val subs = resolvedSubtitles.filter { it.url in selectedSubUrls }
             val result =
               StreamDownloadManager.enqueueMultiSelection(
                 context = context,
-                movieTitle = movie.title,
+                movieTitle = resolvedMovie.title,
                 streams = streams,
                 subtitles = subs,
                 season = 0,
@@ -560,21 +691,21 @@ fun BatchDownloadSheet(
                 isSeries = isSeriesFolder,
                 allowMetered = allowMetered,
                 storageLocation = chosenStorage,
-                movieId = movie.id,
-                posterUrl = movie.posterUrl,
-                backdropUrl = movie.backdropUrl,
-                mediaType = movie.mediaType,
-                genre = movie.genre,
-                releaseYear = movie.releaseYear,
+                movieId = resolvedMovie.id,
+                posterUrl = resolvedMovie.posterUrl,
+                backdropUrl = resolvedMovie.backdropUrl,
+                mediaType = resolvedMovie.mediaType,
+                genre = resolvedMovie.genre,
+                releaseYear = resolvedMovie.releaseYear,
               )
             if (result.queuedFiles > 0) {
               DecanNotificationManager.notifyBatchQueued(
                 context = context,
-                movieTitle = movie.title,
+                movieTitle = resolvedMovie.title,
                 fileCount = result.queuedFiles,
                 systemEnabled = notifyDownloads,
-                imageUrl = movie.posterUrl,
-                targetMovieId = movie.id,
+                imageUrl = resolvedMovie.posterUrl,
+                targetMovieId = resolvedMovie.id,
               )
             }
             onNotify("Queued ${result.queuedFiles} file(s) to ${chosenStorage.pathHint}")

@@ -72,6 +72,37 @@ class FolderAndAnimeTest {
   }
 
   @Test
+  fun rootDirectoryPaths_placeFilesDirectlyWithoutNestedFolders() {
+    assertEquals(DownloadStorageLocation.DEVICE_ROOT, AppSettings().storageLocation)
+
+    val rootMoviePath =
+      StreamDownloadManager.buildRelativeMediaPath(
+        movieTitle = "Dune: Part Two",
+        isSeries = false,
+        season = 0,
+        episode = 0,
+        suffix = "1080P",
+        extension = "mp4",
+        storeInRoot = true,
+      )
+    assertEquals("Dune_Part_Two_1080P.mp4", rootMoviePath)
+    assertFalse(rootMoviePath.contains("/"))
+
+    val rootSeriesPath =
+      StreamDownloadManager.buildRelativeMediaPath(
+        movieTitle = "Jujutsu Kaisen",
+        isSeries = true,
+        season = 2,
+        episode = 5,
+        suffix = "720P",
+        extension = "mp4",
+        storeInRoot = true,
+      )
+    assertEquals("Jujutsu_Kaisen_S02E05_720P.mp4", rootSeriesPath)
+    assertFalse(rootSeriesPath.contains("/"))
+  }
+
+  @Test
   fun groupIntoFolders_groupsSeriesApartFromMovies() {
     val tasks =
       listOf(

@@ -75,6 +75,7 @@ import com.example.R
 import com.example.auth.AuthScreen
 import com.example.auth.signOut
 import com.example.data.download.StreamDownloadManager
+import com.example.data.firebase.FirestoreClientProvider
 import com.example.data.firebase.MovieLibraryRepository
 import com.example.data.model.DramaExperienceDetector
 import com.example.data.model.Movie
@@ -108,7 +109,6 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
 
 private enum class TopTab(
@@ -253,7 +253,17 @@ private fun GuestDecanApp(
   val localEntries by localLibraryStore.entries.collectAsStateWithLifecycle()
   var selectedLibraryFilter by remember { mutableStateOf(LibraryFilter.ALL) }
   val savedLibraryMap =
-    remember(localEntries) { localEntries.associateBy { it.movieId.ifBlank { it.id } } }
+    remember(localEntries) {
+      buildMap {
+        localEntries.forEach { entry ->
+          val keyId = entry.movieId.ifBlank { entry.id }
+          if (keyId.isNotBlank()) {
+            put(keyId, entry)
+            put(Movie.sanitizeId(keyId), entry)
+          }
+        }
+      }
+    }
 
   val snackbarHostState = remember { SnackbarHostState() }
   fun notify(msg: String) {
@@ -344,8 +354,7 @@ private fun AuthenticatedDecanApp(
               checkNotNull(this[APPLICATION_KEY]) {
                 "APPLICATION_KEY missing from CreationExtras"
               }
-            val databaseId = app.getString(R.string.firestore_database_id)
-            val db = FirebaseFirestore.getInstance(databaseId)
+            val db = FirestoreClientProvider.getDatabase(app)
             LibraryViewModel(MovieLibraryRepository(db), user.uid)
           }
         },
@@ -364,11 +373,21 @@ private fun AuthenticatedDecanApp(
   val selectedLibraryFilter by libraryViewModel.selectedFilter.collectAsStateWithLifecycle()
   val actionMessage by libraryViewModel.actionMessage.collectAsStateWithLifecycle()
   val isSaving by libraryViewModel.isSaving.collectAsStateWithLifecycle()
+  val isSyncPending by libraryViewModel.isSyncPending.collectAsStateWithLifecycle()
+  val isManualSyncing by libraryViewModel.isManualSyncing.collectAsStateWithLifecycle()
 
   val savedLibraryMap =
     remember(libraryState) {
       val list = (libraryState as? LibraryUiState.Success)?.entries.orEmpty()
-      list.associateBy { it.movieId.ifBlank { it.id } }
+      buildMap {
+        list.forEach { entry ->
+          val keyId = entry.movieId.ifBlank { entry.id }
+          if (keyId.isNotBlank()) {
+            put(keyId, entry)
+            put(Movie.sanitizeId(keyId), entry)
+          }
+        }
+      }
     }
 
   val snackbarHostState = remember { SnackbarHostState() }
@@ -396,13 +415,17 @@ private fun AuthenticatedDecanApp(
     savedLibraryMap = savedLibraryMap,
     selectedLibraryFilter = selectedLibraryFilter,
     isSavingLibrary = isSaving,
+    isSyncPending = isSyncPending,
+    isManualSyncing = isManualSyncing,
+    onSyncBackupNow = libraryViewModel::syncBackupNow,
     pendingDeepLink = pendingDeepLink,
     onConsumedDeepLink = onConsumedDeepLink,
     snackbarHostState = snackbarHostState,
     onNotify = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
     onSelectLibraryFilter = libraryViewModel::selectFilter,
     onToggleQuickWatchlist = { movie ->
-      libraryViewModel.toggleQuickWatchlist(movie, savedLibraryMap[movie.id])
+      val existing = savedLibraryMap[movie.id] ?: savedLibraryMap[Movie.sanitizeId(movie.id)]
+      libraryViewModel.toggleQuickWatchlist(movie, existing)
     },
     onToggleFavorite = { entry ->
       libraryViewModel.toggleFavorite(entry.toMovie(), entry)
@@ -437,6 +460,9 @@ private fun DecanMainShell(
   savedLibraryMap: Map<String, SavedMovieEntry>,
   selectedLibraryFilter: LibraryFilter,
   isSavingLibrary: Boolean,
+  isSyncPending: Boolean = false,
+  isManualSyncing: Boolean = false,
+  onSyncBackupNow: () -> Unit = {},
   pendingDeepLink: NotificationDeepLink?,
   onConsumedDeepLink: () -> Unit,
   snackbarHostState: SnackbarHostState,
@@ -657,6 +683,26 @@ private fun DecanMainShell(
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+          fun openDirectStream(targetMovie: com.example.data.model.Movie) {
+            val isSeries =
+              targetMovie.mediaType.equals("Series", ignoreCase = true) ||
+                targetMovie.mediaType.equals("Anime", ignoreCase = true) ||
+                targetMovie.mediaType.equals("Drama", ignoreCase = true)
+            if (DramaExperienceDetector.isEpisodicDrama(targetMovie)) {
+              navController.navigate(
+                buildDramaPlayerRoute(movieId = targetMovie.id, season = 1, episode = 1)
+              )
+            } else {
+              navController.navigate(
+                buildPlayerRoute(
+                  movieId = targetMovie.id,
+                  season = if (isSeries) 1 else 0,
+                  episode = if (isSeries) 1 else 0,
+                )
+              )
+            }
+          }
+
           NavHost(
             navController = navController,
             startDestination = TopTab.DISCOVER.route,
@@ -674,26 +720,8 @@ private fun DecanMainShell(
                 onSelectCategorySort = discoverViewModel::selectCategorySort,
                 onSelectAnimeGenre = discoverViewModel::selectAnimeGenre,
                 onSelectAnimeSort = discoverViewModel::selectAnimeSort,
-                onOpenMovie = { movie -> navController.navigate(buildDetailRoute(movie.id)) },
-                onPlayMovie = { movie ->
-                  val isSeries =
-                    movie.mediaType.equals("Series", ignoreCase = true) ||
-                      movie.mediaType.equals("Anime", ignoreCase = true) ||
-                      movie.mediaType.equals("Drama", ignoreCase = true)
-                  if (DramaExperienceDetector.isEpisodicDrama(movie)) {
-                    navController.navigate(
-                      buildDramaPlayerRoute(movieId = movie.id, season = 1, episode = 1)
-                    )
-                  } else {
-                    navController.navigate(
-                      buildPlayerRoute(
-                        movieId = movie.id,
-                        season = if (isSeries) 1 else 0,
-                        episode = if (isSeries) 1 else 0,
-                      )
-                    )
-                  }
-                },
+                onOpenMovie = { movie -> openDirectStream(movie) },
+                onPlayMovie = { movie -> openDirectStream(movie) },
                 onResumeWatching = { cw ->
                   if (cw.localUri.isNotBlank()) {
                     navController.navigate(
@@ -751,11 +779,17 @@ private fun DecanMainShell(
                 onSubmitSearch = searchViewModel::submitSearch,
                 onSubmitKeyword = searchViewModel::submitKeyword,
                 onSelectSuggestion = { sug ->
-                  navController.navigate(buildDetailRoute("mbox_${sug.subjectId}"))
+                  val sugId = "mbox_${sug.subjectId}"
+                  val cached = catalogRepository.getCachedMovie(sugId)
+                  if (cached != null) {
+                    openDirectStream(cached)
+                  } else {
+                    navController.navigate(buildPlayerRoute(movieId = sugId))
+                  }
                 },
                 onSelectGenre = searchViewModel::selectGenre,
                 onSelectSort = searchViewModel::selectSortOption,
-                onOpenMovie = { movie -> navController.navigate(buildDetailRoute(movie.id)) },
+                onOpenMovie = { movie -> openDirectStream(movie) },
                 onToggleWatchlist = onToggleQuickWatchlist,
                 modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
               )
@@ -796,16 +830,21 @@ private fun DecanMainShell(
                 userPhotoUrl = userPhotoUrl,
                 isGuestMode = !isSignedIn,
                 isFirebaseConfigured = isFirebaseConfigured,
+                isSyncPending = isSyncPending,
+                isManualSyncing = isManualSyncing,
                 selectedFilter = selectedLibraryFilter,
                 onSelectFilter = onSelectLibraryFilter,
                 onOpenMovie = { entry ->
-                  navController.navigate(buildDetailRoute(entry.movieId.ifBlank { entry.id }))
+                  val entryMovieId = entry.movieId.ifBlank { entry.id }
+                  val target = catalogRepository.getCachedMovie(entryMovieId) ?: entry.toMovie()
+                  openDirectStream(target)
                 },
                 onToggleFavorite = onToggleFavorite,
                 onRemoveEntry = { entry ->
                   onRemoveLibraryMovie(entry.movieId.ifBlank { entry.id }, entry.title)
                 },
                 onExploreMovies = { navigateTopTab(TopTab.DISCOVER) },
+                onSyncBackupNow = onSyncBackupNow,
                 onSignOut = { onSignOut?.invoke() },
                 onAuthSuccess = onAuthSuccess,
                 onAuthError = onNotify,
@@ -814,6 +853,7 @@ private fun DecanMainShell(
             }
 
             composable(TopTab.SETTINGS.route) {
+              val watchlistCount = (libraryState as? LibraryUiState.Success)?.entries?.size ?: 0
               SettingsScreen(
                 appSettings = appSettings,
                 updateState = updateState,
@@ -822,6 +862,10 @@ private fun DecanMainShell(
                 userDisplayName = userDisplayName,
                 userEmail = userEmail,
                 userPhotoUrl = userPhotoUrl,
+                isSyncPending = isSyncPending,
+                isManualSyncing = isManualSyncing,
+                savedWatchlistCount = watchlistCount,
+                onSyncBackupNow = onSyncBackupNow,
                 onSignOut = onSignOut,
                 onAuthSuccess = onAuthSuccess,
                 onSetThemeMode = settingsRepository::setThemeMode,
@@ -919,7 +963,7 @@ private fun DecanMainShell(
                     buildDramaPlayerRoute(movieId = movie.id, season = se, episode = ep)
                   )
                 },
-                onOpenMovie = { rec -> navController.navigate(buildDetailRoute(rec.id)) },
+                onOpenMovie = { rec -> openDirectStream(rec) },
                 onToggleQuickWatchlist = onToggleQuickWatchlist,
                 onNotify = onNotify,
                 onSaveEntry = onSaveEntryDetails,
@@ -1096,8 +1140,25 @@ private fun DecanMainShell(
         DecanNotificationManager.markRead(context, item.id)
         showNotificationSheet = false
         when {
-          !item.targetMovieId.isNullOrBlank() ->
-            navController.navigate(buildDetailRoute(item.targetMovieId))
+          !item.targetMovieId.isNullOrBlank() -> {
+            val target = catalogRepository.getCachedMovie(item.targetMovieId)
+            if (DramaExperienceDetector.isEpisodicDrama(target)) {
+              navController.navigate(
+                buildDramaPlayerRoute(movieId = item.targetMovieId, season = 1, episode = 1)
+              )
+            } else {
+              val isSeries =
+                target?.mediaType.equals("Series", ignoreCase = true) ||
+                  target?.mediaType.equals("Anime", ignoreCase = true)
+              navController.navigate(
+                buildPlayerRoute(
+                  movieId = item.targetMovieId,
+                  season = if (isSeries) 1 else 0,
+                  episode = if (isSeries) 1 else 0,
+                )
+              )
+            }
+          }
           !item.targetTab.isNullOrBlank() -> {
             val tab = TopTab.entries.firstOrNull { it.route == item.targetTab }
             if (tab != null) navigateTopTab(tab)

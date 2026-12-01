@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -68,12 +70,15 @@ fun LibraryScreen(
   userPhotoUrl: String?,
   isGuestMode: Boolean = false,
   isFirebaseConfigured: Boolean = true,
+  isSyncPending: Boolean = false,
+  isManualSyncing: Boolean = false,
   selectedFilter: LibraryFilter,
   onSelectFilter: (LibraryFilter) -> Unit,
   onOpenMovie: (SavedMovieEntry) -> Unit,
   onToggleFavorite: (SavedMovieEntry) -> Unit,
   onRemoveEntry: (SavedMovieEntry) -> Unit,
   onExploreMovies: () -> Unit,
+  onSyncBackupNow: () -> Unit = {},
   onSignOut: () -> Unit,
   onAuthSuccess: () -> Unit = {},
   onAuthError: (String) -> Unit = {},
@@ -139,9 +144,11 @@ fun LibraryScreen(
                 )
                 val subtitleText =
                   when {
-                    !isGuestMode && userEmail.isNotBlank() -> userEmail
+                    !isGuestMode && isSyncPending -> "Local cache saved • Syncing to Cloud…"
+                    !isGuestMode && userEmail.isNotBlank() -> "$userEmail • Cloud Backup Active"
+                    !isGuestMode -> "My Watchlist • Local Cache & Cloud Backup Active"
                     isGuestMode && isFirebaseConfigured ->
-                      "Saved locally on device • Sign in anytime to sync"
+                      "Saved locally on device • Sign in anytime to back up"
                     else -> "Saved locally on this device"
                   }
                 Text(
@@ -167,6 +174,45 @@ fun LibraryScreen(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(stringResource(R.string.sign_out), style = MaterialTheme.typography.labelLarge)
+              }
+            }
+          }
+
+          if (!isGuestMode) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Icon(
+                  imageVector = if (isSyncPending || isManualSyncing) Icons.Filled.CloudSync else Icons.Filled.CloudDone,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(16.dp),
+                )
+                Text(
+                  text =
+                    when {
+                      isManualSyncing -> "Backing up My Watchlist…"
+                      isSyncPending -> "Offline changes queued for cloud sync"
+                      else -> "Offline cache & cloud backup in sync"
+                    },
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              OutlinedButton(
+                onClick = onSyncBackupNow,
+                enabled = !isManualSyncing,
+                shape = MaterialTheme.shapes.small,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.testTag("library_sync_backup_button"),
+              ) {
+                Text(if (isManualSyncing) "Syncing…" else "Sync Now", style = MaterialTheme.typography.labelMedium)
               }
             }
           }
@@ -463,7 +509,10 @@ private fun SavedLibraryRowCard(
       }
 
       Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        IconButton(onClick = onToggleFavorite) {
+        IconButton(
+          onClick = onToggleFavorite,
+          modifier = Modifier.testTag("library_favorite_${entry.movieId}"),
+        ) {
           Icon(
             imageVector =
               if (entry.favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
@@ -476,7 +525,7 @@ private fun SavedLibraryRowCard(
         IconButton(onClick = onRemove) {
           Icon(
             imageVector = Icons.Filled.DeleteOutline,
-            contentDescription = "Remove from library",
+            contentDescription = "Remove from My Watchlist",
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }

@@ -78,6 +78,7 @@ class DiscoverViewModel(
   private var categoryPage = 1
   private var categoryJob: Job? = null
   private var animeJob: Job? = null
+  private var availabilityScanJob: Job? = null
 
   init {
     val snapshot = catalogRepository.getCachedHomeSnapshot()
@@ -172,6 +173,7 @@ class DiscoverViewModel(
             errorMessage = null,
           )
         }
+        triggerAvailabilityScan(feed.allMovies)
       } catch (e: Exception) {
         _uiState.update {
           it.copy(
@@ -317,6 +319,7 @@ class DiscoverViewModel(
             allMovies = (s.allMovies + fetched).distinctBy { it.id },
           )
         }
+        triggerAvailabilityScan(fetched)
       }
   }
 
@@ -349,6 +352,7 @@ class DiscoverViewModel(
             allMovies = (s.allMovies + fetched).distinctBy { it.id },
           )
         }
+        triggerAvailabilityScan(fetched)
       }
   }
 
@@ -394,6 +398,33 @@ class DiscoverViewModel(
           allMovies = (s.allMovies + extra).distinctBy { it.id },
         )
       }
+      triggerAvailabilityScan(extra)
     }
+  }
+
+  private fun triggerAvailabilityScan(candidates: List<Movie>) {
+    val unresolved = candidates.filter { it.subjectId.isBlank() }
+    if (unresolved.isEmpty()) return
+    availabilityScanJob?.cancel()
+    availabilityScanJob =
+      viewModelScope.launch {
+        val resolvedMap = catalogRepository.scanPlayableAvailability(unresolved, limit = 24)
+        if (resolvedMap.isEmpty()) return@launch
+        fun applyResolved(list: List<Movie>): List<Movie> =
+          list.map { item -> resolvedMap[item.id] ?: item }
+
+        _uiState.update { s ->
+          s.copy(
+            spotlight = applyResolved(s.spotlight),
+            rankings = applyResolved(s.rankings),
+            anime = applyResolved(s.anime),
+            animeFeed = applyResolved(s.animeFeed),
+            recommendations = applyResolved(s.recommendations),
+            rails = s.rails.map { rail -> rail.copy(movies = applyResolved(rail.movies)) },
+            allMovies = applyResolved(s.allMovies),
+            genreFeedMovies = applyResolved(s.genreFeedMovies),
+          )
+        }
+      }
   }
 }

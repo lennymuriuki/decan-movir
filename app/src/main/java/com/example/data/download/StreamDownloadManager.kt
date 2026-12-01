@@ -131,10 +131,23 @@ object StreamDownloadManager {
     episode: Int,
     suffix: String,
     extension: String,
+    storeInRoot: Boolean = false,
   ): String {
     val folderTitle = sanitizeFolderName(movieTitle)
     val cleanFileBase = sanitizeFilename(movieTitle)
-    return if (isSeries || (season > 0 && episode > 0)) {
+    val hasEpisode = isSeries || (season > 0 && episode > 0)
+    if (storeInRoot) {
+      return if (hasEpisode) {
+        val sNum = season.coerceAtLeast(1)
+        val eNum = episode.coerceAtLeast(1)
+        val sPad = sNum.toString().padStart(2, '0')
+        val ePad = eNum.toString().padStart(2, '0')
+        "${cleanFileBase}_S${sPad}E${ePad}_$suffix.$extension"
+      } else {
+        "${cleanFileBase}_$suffix.$extension"
+      }
+    }
+    return if (hasEpisode) {
       val sNum = season.coerceAtLeast(1)
       val eNum = episode.coerceAtLeast(1)
       val sPad = sNum.toString().padStart(2, '0')
@@ -153,7 +166,7 @@ object StreamDownloadManager {
     episode: Int = 0,
     isSeries: Boolean = (season > 0 && episode > 0),
     allowMetered: Boolean = true,
-    storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
+    storageLocation: DownloadStorageLocation = DownloadStorageLocation.DEVICE_ROOT,
     movieId: String = "",
     posterUrl: String = "",
     backdropUrl: String = "",
@@ -173,6 +186,7 @@ object StreamDownloadManager {
           episode = episode,
           suffix = stream.quality.replace(" ", "_"),
           extension = ext,
+          storeInRoot = storageLocation == DownloadStorageLocation.DEVICE_ROOT,
         )
       val labelEp = if (season > 0 && episode > 0) " • S${season}E${episode}" else ""
 
@@ -222,7 +236,7 @@ object StreamDownloadManager {
     episode: Int = 0,
     isSeries: Boolean = (season > 0 && episode > 0),
     allowMetered: Boolean = true,
-    storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
+    storageLocation: DownloadStorageLocation = DownloadStorageLocation.DEVICE_ROOT,
     movieId: String = "",
     posterUrl: String = "",
     backdropUrl: String = "",
@@ -241,6 +255,7 @@ object StreamDownloadManager {
           episode = episode,
           suffix = langTag,
           extension = "srt",
+          storeInRoot = storageLocation == DownloadStorageLocation.DEVICE_ROOT,
         )
       val labelEp = if (season > 0 && episode > 0) " • S${season}E${episode}" else ""
 
@@ -283,6 +298,8 @@ object StreamDownloadManager {
     relativePath: String,
   ) {
     when (location) {
+      DownloadStorageLocation.DEVICE_ROOT ->
+        request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, relativePath)
       DownloadStorageLocation.PUBLIC_DOWNLOADS ->
         request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, relativePath)
       DownloadStorageLocation.GALLERY_MOVIES ->
@@ -301,7 +318,7 @@ object StreamDownloadManager {
     episode: Int = 0,
     isSeries: Boolean = (season > 0 && episode > 0),
     allowMetered: Boolean = true,
-    storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
+    storageLocation: DownloadStorageLocation = DownloadStorageLocation.DEVICE_ROOT,
     movieId: String = "",
     posterUrl: String = "",
     backdropUrl: String = "",

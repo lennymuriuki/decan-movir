@@ -101,7 +101,7 @@ private enum class DownloadFilter(val label: String) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DownloadsScreen(
-  storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
+  storageLocation: DownloadStorageLocation = DownloadStorageLocation.DEVICE_ROOT,
   progressStore: PlaybackProgressStore? = null,
   previewTasks: List<DownloadTaskInfo>? = null,
   onChangeStorageLocation: (DownloadStorageLocation) -> Unit = {},

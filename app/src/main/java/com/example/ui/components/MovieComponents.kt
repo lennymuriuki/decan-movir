@@ -281,7 +281,7 @@ fun MoviePosterCard(
             shape = MaterialTheme.shapes.extraSmall,
           ) {
             Text(
-              text = "ANIME",
+              text = if (movie.subjectId.isNotBlank() && !compact) "ANIME • DL" else "ANIME",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSecondary,
               modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
@@ -293,7 +293,7 @@ fun MoviePosterCard(
             shape = MaterialTheme.shapes.extraSmall,
           ) {
             Text(
-              text = "SERIES",
+              text = if (movie.subjectId.isNotBlank() && !compact) "SERIES • DL" else "SERIES",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onTertiary,
               modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
@@ -305,7 +305,7 @@ fun MoviePosterCard(
             shape = MaterialTheme.shapes.extraSmall,
           ) {
             Text(
-              text = "HD",
+              text = if (compact) "HD" else "HD • DL",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onPrimary,
               modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),

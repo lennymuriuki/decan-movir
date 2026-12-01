@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -268,12 +269,13 @@ class MovieBoxEngine(
     genre: String = "ALL",
   ): List<Movie> = getFilteredFeed(tabId = 5, page = page, perPage = perPage, sort = sort, genre = genre)
 
-  suspend fun getAnime(page: Int = 1, perPage: Int = 24): List<Movie> {
-    val animeSearch =
+  suspend fun getAnime(page: Int = 1, perPage: Int = 24): List<Movie> = coroutineScope {
+    val animeSearchDef = async {
       runCatching {
         search(query = "anime", page = page, perPage = perPage).filter(::isAnimeMovie)
       }.getOrDefault(emptyList())
-    val japanSeries =
+    }
+    val japanSeriesDef = async {
       runCatching {
         getFilteredFeed(
           tabId = 5,
@@ -284,7 +286,8 @@ class MovieBoxEngine(
           country = "Japan",
         ).filter(::isAnimeMovie)
       }.getOrDefault(emptyList())
-    val animeMovies =
+    }
+    val animeMoviesDef = async {
       runCatching {
         getFilteredFeed(
           tabId = 2,
@@ -295,7 +298,8 @@ class MovieBoxEngine(
           country = "Japan",
         ).filter(::isAnimeMovie)
       }.getOrDefault(emptyList())
-    return (animeSearch + japanSeries + animeMovies).distinctBy { it.id }
+    }
+    (animeSearchDef.await() + japanSeriesDef.await() + animeMoviesDef.await()).distinctBy { it.id }
   }
 
   internal fun isAnimeMovie(movie: Movie): Boolean {
@@ -558,7 +562,8 @@ class MovieBoxEngine(
 
     val seasons =
       if (movie.mediaType.equals("Series", ignoreCase = true) ||
-          movie.mediaType.equals("Anime", ignoreCase = true)
+          movie.mediaType.equals("Anime", ignoreCase = true) ||
+          movie.mediaType.equals("Drama", ignoreCase = true)
       ) {
         runCatching { getEpisodes(subjectId) }.getOrDefault(emptyList())
       } else {
@@ -666,117 +671,149 @@ class MovieBoxEngine(
       val resolvedDetailPath = detailPath ?: detailPathDeferred?.await().orEmpty()
       val token = runCatching { tokenDeferred.await() }.getOrDefault("")
       val encodedDetailPath = URLEncoder.encode(resolvedDetailPath, "UTF-8")
-      val webList = mutableListOf<MovieBoxStream>()
+      val accumulated = mutableListOf<MovieBoxStream>()
 
-      withContext(Dispatchers.IO) {
-        for (domain in WEB_DOMAINS) {
-          val playUrl =
-            "$domain/wefeed-h5api-bff/subject/play?" +
-              "subjectId=$subjectId&se=$season&ep=$episode&detailPath=$encodedDetailPath&" +
-              "streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1"
-          val referer =
-            "$domain/movies/$resolvedDetailPath?id=$subjectId&type=/movie/detail&detailSe=&detailEp=&lang=en"
-          val req =
-            Request.Builder()
-              .url(playUrl)
-              .get()
-              .addHeader("User-Agent", MovieBoxCrypto.WEB_USER_AGENT)
-              .addHeader("Referer", referer)
-              .addHeader("Accept", "application/json")
-              .addHeader("x-client-info", """{"timezone":"Asia/Calcutta"}""")
-              .addHeader("x-request-lang", "en")
-              .addHeader("x-vip-restrict", "0")
-              .addHeader("x-no-high-risk-restrict", "0")
-              .addHeader("x-source", "moviebox")
-              .apply { if (token.isNotBlank()) addHeader("Authorization", "Bearer $token") }
-              .build()
-
-          val foundOnDomain =
-            runCatching {
-                client.newCall(req).execute().use { resp ->
-                  if (!resp.isSuccessful) return@use false
-                  val data =
-                    JSONObject(resp.body?.string().orEmpty()).optJSONObject("data")
-                      ?: return@use false
-                  val rawStreams = data.optJSONArray("streams") ?: JSONArray()
-                  val dashItems = data.optJSONArray("dash") ?: JSONArray()
-                  if (rawStreams.length() == 0 && dashItems.length() == 0) return@use false
-
-                  for (i in 0 until rawStreams.length()) {
-                    val st = rawStreams.optJSONObject(i) ?: continue
-                    val url = st.optString("url")
-                    if (url.isBlank()) continue
-                    val resStr = st.optString("resolutions", "unknown")
-                    val qualityVal = parseQualityValue(resStr)
-                    val sizeBytes = st.optLong("size", 0L)
-                    val sizeMb =
-                      if (sizeBytes > 0L) ((sizeBytes / (1024.0 * 1024.0)) * 10.0).roundToInt() / 10.0
-                      else 0.0
-                    webList.add(
-                      MovieBoxStream(
-                        source = "Direct HD Stream",
-                        format = st.optString("format", "MP4").ifBlank { "MP4" },
-                        quality = if (qualityVal > 0) "${qualityVal}p" else resStr,
-                        qualityValue = qualityVal,
-                        resolutionTag = resStr,
-                        url = url,
-                        sizeMb = sizeMb,
-                        codec = st.optString("codecName").takeIf { it.isNotBlank() },
-                        durationSec = st.optLong("duration", 0L).takeIf { it > 0L },
-                        headers =
-                          mapOf(
-                            "User-Agent" to "Mozilla/5.0",
-                            "Referer" to "$domain/",
-                            "Origin" to domain,
-                          ),
-                      )
-                    )
-                  }
-
-                  for (i in 0 until dashItems.length()) {
-                    val d = dashItems.optJSONObject(i) ?: continue
-                    val rawUrl = d.optString("url")
-                    val cookie = d.optString("signCookie").takeIf { it.isNotBlank() }
-                    val extracted = MovieBoxCrypto.extractPolicyResource(cookie)
-                    val finalUrl = extracted ?: rawUrl
-                    if (finalUrl.isBlank()) continue
-                    val resTag = d.optString("resolutions", "adaptive")
-                    val is1080 = resTag.contains("1080")
-                    webList.add(
-                      MovieBoxStream(
-                        source = "Adaptive HD Stream",
-                        format = "DASH",
-                        quality = if (is1080) "1080p (Adaptive)" else "Adaptive",
-                        qualityValue = if (is1080) 1080 else 999,
-                        resolutionTag = resTag,
-                        url = finalUrl,
-                        sizeMb = 0.0,
-                        codec = "hevc/h264",
-                        cookie = cookie,
-                        headers =
-                          mapOf(
-                            "User-Agent" to "Mozilla/5.0",
-                            "Referer" to "$domain/",
-                            "Origin" to domain,
-                          ),
-                      )
-                    )
-                  }
-                  true
-                }
-              }
-              .getOrDefault(false)
-
-          if (foundOnDomain) break
+      for (wave in WEB_DOMAINS.chunked(4)) {
+        val waveResults =
+          wave.map { domain ->
+            async(Dispatchers.IO) {
+              queryWebStreamsFromDomain(
+                domain = domain,
+                subjectId = subjectId,
+                season = season,
+                episode = episode,
+                resolvedDetailPath = resolvedDetailPath,
+                encodedDetailPath = encodedDetailPath,
+                token = token,
+              )
+            }
+          }
+        var foundDirectInWave = false
+        for (def in waveResults) {
+          val (hasDirect, items) = def.await()
+          if (items.isNotEmpty()) {
+            accumulated.addAll(items)
+          }
+          if (hasDirect) {
+            foundDirectInWave = true
+          }
         }
+        if (foundDirectInWave) break
       }
-      webList
+      accumulated
     }
 
     val seenUrls = HashSet<String>()
     (webDeferred.await() + nativeDeferred.await())
       .filter { seenUrls.add(it.url) }
       .sortedByDescending { it.qualityValue }
+  }
+
+  private fun queryWebStreamsFromDomain(
+    domain: String,
+    subjectId: String,
+    season: Int,
+    episode: Int,
+    resolvedDetailPath: String,
+    encodedDetailPath: String,
+    token: String,
+  ): Pair<Boolean, List<MovieBoxStream>> {
+    val playUrl =
+      "$domain/wefeed-h5api-bff/subject/play?" +
+        "subjectId=$subjectId&se=$season&ep=$episode&detailPath=$encodedDetailPath&" +
+        "streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1"
+    val referer =
+      "$domain/movies/$resolvedDetailPath?id=$subjectId&type=/movie/detail&detailSe=&detailEp=&lang=en"
+    val req =
+      Request.Builder()
+        .url(playUrl)
+        .get()
+        .addHeader("User-Agent", MovieBoxCrypto.WEB_USER_AGENT)
+        .addHeader("Referer", referer)
+        .addHeader("Accept", "application/json")
+        .addHeader("x-client-info", """{"timezone":"Asia/Calcutta"}""")
+        .addHeader("x-request-lang", "en")
+        .addHeader("x-vip-restrict", "0")
+        .addHeader("x-no-high-risk-restrict", "0")
+        .addHeader("x-source", "moviebox")
+        .apply { if (token.isNotBlank()) addHeader("Authorization", "Bearer $token") }
+        .build()
+
+    val foundList = mutableListOf<MovieBoxStream>()
+    val hasDirect =
+      runCatching {
+        client.newCall(req).execute().use { resp ->
+          if (!resp.isSuccessful) return@use false
+          val data =
+            JSONObject(resp.body?.string().orEmpty()).optJSONObject("data") ?: return@use false
+          val rawStreams = data.optJSONArray("streams") ?: JSONArray()
+          val dashItems = data.optJSONArray("dash") ?: JSONArray()
+          if (rawStreams.length() == 0 && dashItems.length() == 0) return@use false
+
+          for (i in 0 until rawStreams.length()) {
+            val st = rawStreams.optJSONObject(i) ?: continue
+            val url = st.optString("url")
+            if (url.isBlank()) continue
+            val resStr = st.optString("resolutions", "unknown")
+            val qualityVal = parseQualityValue(resStr)
+            val sizeBytes = st.optLong("size", 0L)
+            val sizeMb =
+              if (sizeBytes > 0L) ((sizeBytes / (1024.0 * 1024.0)) * 10.0).roundToInt() / 10.0
+              else 0.0
+            foundList.add(
+              MovieBoxStream(
+                source = "Direct HD Stream",
+                format = st.optString("format", "MP4").ifBlank { "MP4" },
+                quality = if (qualityVal > 0) "${qualityVal}p" else resStr,
+                qualityValue = qualityVal,
+                resolutionTag = resStr,
+                url = url,
+                sizeMb = sizeMb,
+                codec = st.optString("codecName").takeIf { it.isNotBlank() },
+                durationSec = st.optLong("duration", 0L).takeIf { it > 0L },
+                headers =
+                  mapOf(
+                    "User-Agent" to "Mozilla/5.0",
+                    "Referer" to "$domain/",
+                    "Origin" to domain,
+                  ),
+              )
+            )
+          }
+
+          for (i in 0 until dashItems.length()) {
+            val d = dashItems.optJSONObject(i) ?: continue
+            val rawUrl = d.optString("url")
+            val cookie = d.optString("signCookie").takeIf { it.isNotBlank() }
+            val extracted = MovieBoxCrypto.extractPolicyResource(cookie)
+            val finalUrl = extracted ?: rawUrl
+            if (finalUrl.isBlank()) continue
+            val resTag = d.optString("resolutions", "adaptive")
+            val is1080 = resTag.contains("1080")
+            foundList.add(
+              MovieBoxStream(
+                source = "Adaptive HD Stream",
+                format = "DASH",
+                quality = if (is1080) "1080p (Adaptive)" else "Adaptive",
+                qualityValue = if (is1080) 1080 else 999,
+                resolutionTag = resTag,
+                url = finalUrl,
+                sizeMb = 0.0,
+                codec = "hevc/h264",
+                cookie = cookie,
+                headers =
+                  mapOf(
+                    "User-Agent" to "Mozilla/5.0",
+                    "Referer" to "$domain/",
+                    "Origin" to domain,
+                  ),
+              )
+            )
+          }
+          rawStreams.length() > 0
+        }
+      }.getOrDefault(false)
+    return hasDirect to foundList
   }
 
   suspend fun getSubtitles(
@@ -1020,9 +1057,15 @@ class MovieBoxEngine(
 
     fun createDefaultClient(): OkHttpClient =
       OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(14, TimeUnit.SECONDS)
-        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .dispatcher(
+          Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 16
+          }
+        )
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
         .followRedirects(true)
         .retryOnConnectionFailure(true)
         .build()

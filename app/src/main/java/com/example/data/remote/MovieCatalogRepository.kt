@@ -17,6 +17,8 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
@@ -56,6 +58,9 @@ class MovieCatalogRepository(
   private val streamCache = ConcurrentHashMap<String, Pair<Long, List<MovieBoxStream>>>()
   private val subtitleCache = ConcurrentHashMap<String, Pair<Long, List<MovieBoxSubtitle>>>()
   private val recCache = ConcurrentHashMap<String, Pair<Long, List<Movie>>>()
+  private val playableResolutionCache = ConcurrentHashMap<String, Movie>()
+  private val unmatchedScanCache = ConcurrentHashMap<String, Long>()
+  private val downloadableVerifiedCache = ConcurrentHashMap<String, Boolean>()
 
   fun getCachedHomeSnapshot(): CatalogFeedResult? {
     cachedHomeFeed?.second?.takeIf { !it.isOfflineFallback && it.allMovies.isNotEmpty() }?.let {
@@ -621,32 +626,241 @@ class MovieCatalogRepository(
     return fetched
   }
 
-  suspend fun resolvePlayableSubject(movie: Movie): Movie? {
-    if (movie.subjectId.isNotBlank()) return movie
+  suspend fun resolvePlayableSubject(
+    movie: Movie,
+    verifyStream: Boolean = false,
+  ): Movie? = coroutineScope {
+    val existingSid =
+      movie.subjectId.takeIf { it.isNotBlank() }
+        ?: movie.id.takeIf { it.startsWith("mbox_") }?.removePrefix("mbox_")?.takeIf { it.isNotBlank() }
+    if (!existingSid.isNullOrBlank()) {
+      val normalized =
+        if (movie.subjectId == existingSid) movie
+        else movie.copy(subjectId = existingSid)
+      cache[normalized.id] = normalized
+      return@coroutineScope normalized
+    }
+
+    playableResolutionCache[movie.id]?.let { if (it.subjectId.isNotBlank()) return@coroutineScope it }
     val cacheHit = cache[movie.id]
-    if (cacheHit != null && cacheHit.subjectId.isNotBlank()) return cacheHit
+    if (cacheHit != null && cacheHit.subjectId.isNotBlank()) {
+      playableResolutionCache[movie.id] = cacheHit
+      return@coroutineScope cacheHit
+    }
 
-    val targetNorm = normalizeTitleKey(movie.title)
-    val candidates =
-      runCatching { movieBox.search(movie.title, page = 1, perPage = 10) }.getOrDefault(emptyList()) +
-        runCatching { movieBox.searchSuggestFull(movie.title).second }.getOrDefault(emptyList())
+    val cachedMatch = findBestSubjectCandidate(movie, cache.values.filter { it.subjectId.isNotBlank() })
+    if (cachedMatch != null && !verifyStream) {
+      val updated = mergeWithRichDetail(movie, cachedMatch)
+      cache[movie.id] = updated
+      playableResolutionCache[movie.id] = updated
+      return@coroutineScope updated
+    }
 
-    val best =
-      candidates.firstOrNull { normalizeTitleKey(it.title) == targetNorm && it.subjectId.isNotBlank() }
-        ?: candidates.firstOrNull {
-          normalizeTitleKey(it.title).contains(targetNorm) && it.subjectId.isNotBlank()
+    val cleanQueries = buildSearchVariantsForTitle(movie.title)
+    val candidates = LinkedHashMap<String, Movie>()
+    cachedMatch?.let { candidates[it.subjectId] = it }
+
+    val primaryQuery = cleanQueries.firstOrNull()
+    if (primaryQuery != null) {
+      val searchDef = async {
+        runCatching { movieBox.search(primaryQuery, page = 1, perPage = 12) }.getOrDefault(emptyList())
+      }
+      val suggestDef = async {
+        runCatching { movieBox.searchSuggestFull(primaryQuery).second }.getOrDefault(emptyList())
+      }
+      (searchDef.await() + suggestDef.await()).forEach { cand ->
+        if (cand.subjectId.isNotBlank()) {
+          candidates.putIfAbsent(cand.subjectId, cand)
         }
-        ?: candidates.firstOrNull { it.subjectId.isNotBlank() }
-        ?: return null
+      }
+    }
 
-    val updated =
-      movie.copy(
-        subjectId = best.subjectId,
-        detailPath = best.detailPath ?: movie.detailPath,
-      )
+    val quickBest = findBestSubjectCandidate(movie, candidates.values.toList())
+    val hasExactHit =
+      quickBest != null && normalizeTitleKey(quickBest.title) == normalizeTitleKey(movie.title)
+    if (!hasExactHit && cleanQueries.size > 1) {
+      val extraJobs =
+        cleanQueries.drop(1).map { q ->
+          async {
+            val sDef = async { runCatching { movieBox.search(q, page = 1, perPage = 12) }.getOrDefault(emptyList()) }
+            val gDef = async { runCatching { movieBox.searchSuggestFull(q).second }.getOrDefault(emptyList()) }
+            sDef.await() + gDef.await()
+          }
+        }
+      extraJobs.forEach { job ->
+        job.await().forEach { cand ->
+          if (cand.subjectId.isNotBlank()) {
+            candidates.putIfAbsent(cand.subjectId, cand)
+          }
+        }
+      }
+    }
+
+    val rankedCandidates = rankSubjectCandidates(movie, candidates.values.toList())
+    if (rankedCandidates.isEmpty()) {
+      unmatchedScanCache[movie.id] = System.currentTimeMillis()
+      return@coroutineScope null
+    }
+
+    var chosen = rankedCandidates.first()
+    if (verifyStream) {
+      val probeCandidates = rankedCandidates.take(3)
+      val probed =
+        probeCandidates.map { cand ->
+          async {
+            val se =
+              if (
+                cand.mediaType.equals("Series", ignoreCase = true) ||
+                  cand.mediaType.equals("Anime", ignoreCase = true) ||
+                  cand.mediaType.equals("Drama", ignoreCase = true)
+              ) {
+                1
+              } else 0
+            val streams =
+              runCatching { getStreams(cand.subjectId, se, if (se > 0) 1 else 0, cand.detailPath) }
+                .getOrDefault(emptyList())
+            cand to streams.isNotEmpty()
+          }
+        }
+      chosen =
+        probed.firstOrNull { it.await().second }?.await()?.first ?: rankedCandidates.first()
+    }
+
+    val updated = mergeWithRichDetail(movie, chosen)
     cache[movie.id] = updated
-    cache[best.id] = best
-    return updated
+    cache[chosen.id] = mergeWithRichDetail(chosen, movie)
+    playableResolutionCache[movie.id] = updated
+    unmatchedScanCache.remove(movie.id)
+    updated
+  }
+
+  /**
+   * Scans unlinked catalog/search movies concurrently to resolve their playable stream IDs
+   * and optionally verify downloadable stream availability.
+   */
+  suspend fun scanPlayableAvailability(
+    movies: List<Movie>,
+    limit: Int = 24,
+    verifyDirectStreams: Boolean = false,
+  ): Map<String, Movie> = coroutineScope {
+    val now = System.currentTimeMillis()
+    val targets =
+      movies
+        .filter { m ->
+          m.subjectId.isBlank() &&
+            ((now - (unmatchedScanCache[m.id] ?: 0L)) > SCAN_RETRY_COOLDOWN_MS)
+        }
+        .distinctBy { it.id }
+        .take(limit)
+    if (targets.isEmpty()) return@coroutineScope emptyMap()
+
+    val gate = Semaphore(4)
+    val jobs =
+      targets.map { target ->
+        async {
+          gate.withPermit {
+            withTimeoutOrNull(4500L) {
+              resolvePlayableSubject(target, verifyStream = verifyDirectStreams)
+            }
+          }?.let { resolved -> target.id to resolved }
+        }
+      }
+    buildMap {
+      jobs.forEach { job ->
+        val pair = job.await()
+        if (pair != null && pair.second.subjectId.isNotBlank()) {
+          put(pair.first, pair.second)
+        }
+      }
+    }
+  }
+
+  fun isVerifiedDownloadable(subjectId: String): Boolean =
+    subjectId.isNotBlank() && downloadableVerifiedCache[subjectId] == true
+
+  fun mergeWithRichDetail(base: Movie, rich: Movie): Movie {
+    val sid = rich.subjectId.ifBlank { base.subjectId }
+    val detail = rich.detailPath?.takeIf { it.isNotBlank() } ?: base.detailPath
+    return base.copy(
+      subjectId = sid,
+      detailPath = detail,
+      posterUrl = base.posterUrl.ifBlank { rich.posterUrl },
+      backdropUrl = base.backdropUrl.ifBlank { rich.backdropUrl },
+      synopsis =
+        if (base.synopsis.length >= 25 || base.synopsis.length >= rich.synopsis.length) base.synopsis
+        else rich.synopsis,
+      imdbRating = base.imdbRating ?: rich.imdbRating,
+      genre =
+        if (base.genre.isBlank() || base.genre.equals("Cinema", true)) rich.genre
+        else base.genre,
+      releaseYear = base.releaseYear.ifBlank { rich.releaseYear },
+      runtimeMinutes = if (base.runtimeMinutes > 0) base.runtimeMinutes else rich.runtimeMinutes,
+      director =
+        if (base.director.isNotBlank() && !base.director.startsWith("Decan")) base.director
+        else rich.director.ifBlank { base.director },
+      mediaType =
+        if (base.mediaType.equals("Drama", true) || base.mediaType.equals("Anime", true)) base.mediaType
+        else rich.mediaType.ifBlank { base.mediaType },
+    )
+  }
+
+  private fun buildSearchVariantsForTitle(title: String): List<String> {
+    val clean = title.trim()
+    val noPunct = clean.replace(Regex("[:\\-–—]+"), " ").replace(Regex("\\s+"), " ").trim()
+    val baseBeforeColon = clean.substringBefore(":").substringBefore(" - ").trim()
+    val noParen = clean.replace(Regex("\\([^)]*\\)"), " ").replace(Regex("\\s+"), " ").trim()
+    return listOf(clean, noPunct, baseBeforeColon, noParen)
+      .filter { it.length >= 2 }
+      .distinct()
+  }
+
+  internal fun findBestSubjectCandidate(target: Movie, candidates: List<Movie>): Movie? =
+    rankSubjectCandidates(target, candidates).firstOrNull()
+
+  internal fun rankSubjectCandidates(target: Movie, candidates: List<Movie>): List<Movie> {
+    if (candidates.isEmpty()) return emptyList()
+    val targetNorm = normalizeTitleKey(target.title)
+    if (targetNorm.isBlank()) return emptyList()
+    val targetYear = target.releaseYear.take(4).toIntOrNull()
+    val targetIsEpisodic =
+      target.mediaType.equals("Series", true) ||
+        target.mediaType.equals("Anime", true) ||
+        target.mediaType.equals("Drama", true)
+
+    return candidates
+      .asSequence()
+      .filter { it.subjectId.isNotBlank() }
+      .map { cand ->
+        val candNorm = normalizeTitleKey(cand.title)
+        val titleScore =
+          when {
+            candNorm == targetNorm -> 1_000
+            candNorm.startsWith(targetNorm) || targetNorm.startsWith(candNorm) -> 700
+            candNorm.contains(targetNorm) || targetNorm.contains(candNorm) -> 450
+            else -> 0
+          }
+        val candYear = cand.releaseYear.take(4).toIntOrNull()
+        val yearScore =
+          if (targetYear != null && candYear != null) {
+            val diff = kotlin.math.abs(targetYear - candYear)
+            when {
+              diff == 0 -> 150
+              diff == 1 -> 80
+              diff <= 3 -> 20
+              else -> -100
+            }
+          } else 0
+        val candIsEpisodic =
+          cand.mediaType.equals("Series", true) ||
+            cand.mediaType.equals("Anime", true) ||
+            cand.mediaType.equals("Drama", true)
+        val typeScore = if (candIsEpisodic == targetIsEpisodic) 100 else -50
+        cand to (titleScore + yearScore + typeScore)
+      }
+      .filter { (_, score) -> score >= 400 }
+      .sortedByDescending { it.second }
+      .map { it.first }
+      .toList()
   }
 
   suspend fun getRecommendations(subjectId: String, genreHint: String? = null): List<Movie> {
@@ -798,7 +1012,7 @@ class MovieCatalogRepository(
       val subjectId = movieId.removePrefix("mbox_")
       val rich = getMovieBoxRichDetail(subjectId)
       if (rich != null) {
-        return rich.movie
+        return if (cached != null) mergeWithRichDetail(cached, rich.movie) else rich.movie
       }
       return cached
     }
@@ -851,7 +1065,9 @@ class MovieCatalogRepository(
     }
     return runCatching {
       movieBox.getDetails(subjectId).also { detail ->
-        cache[detail.movie.id] = detail.movie
+        val existing = cache[detail.movie.id]
+        cache[detail.movie.id] =
+          if (existing != null) mergeWithRichDetail(existing, detail.movie) else detail.movie
         richDetailCache[subjectId] = System.currentTimeMillis() to detail
       }
     }.getOrNull()
@@ -883,6 +1099,9 @@ class MovieCatalogRepository(
       ).also { resolved ->
         if (resolved.isNotEmpty()) {
           streamCache[key] = System.currentTimeMillis() to resolved
+          if (resolved.any { it.isPlayableDirect }) {
+            downloadableVerifiedCache[subjectId] = true
+          }
         }
       }
     }.getOrDefault(emptyList())
@@ -949,6 +1168,30 @@ class MovieCatalogRepository(
 
   fun getCachedMovie(movieId: String): Movie? =
     cache[movieId] ?: OfflineCatalogFallback.movies.firstOrNull { it.id == movieId }
+
+  fun getPlayQueueCandidates(
+    excludeMovieId: String,
+    genreHint: String? = null,
+    limit: Int = 15,
+  ): List<Movie> {
+    val pool =
+      (cachedHomeFeed?.second?.allMovies.orEmpty() +
+          cache.values.toList() +
+          OfflineCatalogFallback.movies)
+        .filter { it.id.isNotBlank() && it.id != excludeMovieId && isValidCinemaEntry(it) }
+        .distinctBy { it.id }
+    val primaryGenre = genreHint?.split(",", "/")?.firstOrNull()?.trim().orEmpty()
+    val matching =
+      if (primaryGenre.isNotBlank()) {
+        pool.filter { it.genre.contains(primaryGenre, ignoreCase = true) }
+      } else {
+        emptyList()
+      }
+    val remaining = pool.filter { item -> matching.none { it.id == item.id } }
+    return (matching + remaining)
+      .sortedByDescending { if (it.subjectId.isNotBlank()) 1 else 0 }
+      .take(limit)
+  }
 
   private fun searchLocalCache(cleanQuery: String): List<Movie> =
     (cache.values.toList() + OfflineCatalogFallback.movies)
@@ -1332,6 +1575,7 @@ class MovieCatalogRepository(
     private const val HOME_CACHE_TTL_MS = 5 * 60_000L
     private const val DETAIL_CACHE_TTL_MS = 5 * 60_000L
     private const val STREAM_CACHE_TTL_MS = 3 * 60_000L
+    private const val SCAN_RETRY_COOLDOWN_MS = 5 * 60_000L
 
     fun createDefaultApi(): ItunesMovieApi {
       val okHttp =

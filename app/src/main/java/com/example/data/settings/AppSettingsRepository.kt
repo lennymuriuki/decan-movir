@@ -14,6 +14,7 @@ enum class AppThemeMode(val label: String) {
 }
 
 enum class DownloadStorageLocation(val label: String, val pathHint: String) {
+  DEVICE_ROOT("Root Directory", "Download/ (Root)"),
   PUBLIC_DOWNLOADS("Device Downloads", "Downloads/DecanMovie"),
   GALLERY_MOVIES("Gallery (Movies)", "Movies/DecanMovie"),
   APP_PRIVATE("App Folder", "Decan App Library"),
@@ -28,7 +29,7 @@ data class AppSettings(
   val defaultPlaybackSpeed: Float = 1.0f,
   val allowMeteredDownloads: Boolean = true,
   val includeSubtitlesInBatch: Boolean = true,
-  val storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
+  val storageLocation: DownloadStorageLocation = DownloadStorageLocation.DEVICE_ROOT,
   val enableDownloadNotifications: Boolean = true,
   val enableReleaseNotifications: Boolean = true,
   val enableTrendingNotifications: Boolean = true,
@@ -65,10 +66,10 @@ class AppSettingsRepository(context: Context) {
   private fun readSettings(): AppSettings {
     val themeName = prefs.getString(KEY_THEME, AppThemeMode.DARK.name)
     val theme = AppThemeMode.entries.firstOrNull { it.name == themeName } ?: AppThemeMode.DARK
-    val storageName = prefs.getString(KEY_STORAGE_LOCATION, DownloadStorageLocation.PUBLIC_DOWNLOADS.name)
+    val storageName = prefs.getString(KEY_STORAGE_LOCATION, DownloadStorageLocation.DEVICE_ROOT.name)
     val storage =
       DownloadStorageLocation.entries.firstOrNull { it.name == storageName }
-        ?: DownloadStorageLocation.PUBLIC_DOWNLOADS
+        ?: DownloadStorageLocation.DEVICE_ROOT
     val storedRepo = prefs.getString(KEY_GITHUB_REPO, null)
     val normalizedRepo = AppSettings.normalizeRepoSlug(storedRepo)
     if (storedRepo != normalizedRepo) {

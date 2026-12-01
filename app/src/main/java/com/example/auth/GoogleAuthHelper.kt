@@ -53,12 +53,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
-@Suppress("DiscouragedApi")
-private fun resolveDefaultWebClientId(context: Context): String? {
-  val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-  if (resId == 0) return null
-  return runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
-}
+private fun resolveDefaultWebClientId(context: Context): String? =
+  runCatching { context.getString(R.string.default_web_client_id) }
+    .getOrNull()
+    ?.trim()
+    ?.takeIf { it.isNotBlank() }
 
 fun attemptAutoSignIn(
   context: Context,
@@ -200,22 +199,9 @@ fun onGoogleSignInClicked(
   }
   scope.launch {
     try {
-      val cred =
-        try {
-          val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-          val req = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
-          credentialManager.getCredential(activityContext, req).credential
-        } catch (primaryEx: Exception) {
-          if (primaryEx is GetCredentialCancellationException) throw primaryEx
-          val fallbackOption =
-            GetGoogleIdOption.Builder()
-              .setFilterByAuthorizedAccounts(false)
-              .setServerClientId(clientId)
-              .setAutoSelectEnabled(false)
-              .build()
-          val fallbackReq = GetCredentialRequest.Builder().addCredentialOption(fallbackOption).build()
-          credentialManager.getCredential(activityContext, fallbackReq).credential
-        }
+      val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+      val req = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
+      val cred = credentialManager.getCredential(activityContext, req).credential
 
       if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
         val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
@@ -230,7 +216,7 @@ fun onGoogleSignInClicked(
     } catch (e: NoCredentialException) {
       Log.w("Auth", "No Google credential found: ${e.message}", e)
       onAuthError(
-        "No matching Google account credential was returned. Check your device Google account & network, or continue as Guest."
+        "No matching Google account credential was returned. Sign into a Google account on this device or continue as Guest."
       )
     } catch (e: GetCredentialException) {
       Log.e("Auth", "CredentialManager error: ${e.type} - ${e.message}", e)

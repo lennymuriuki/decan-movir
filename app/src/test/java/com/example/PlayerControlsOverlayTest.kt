@@ -35,6 +35,8 @@ class PlayerControlsOverlayTest {
     var playPauseClicked = false
     var ccClicked = false
     var fullscreenClicked = false
+    var prevClicked = false
+    var nextClicked = false
 
     val sampleState =
       PlayerOverlayState(
@@ -70,8 +72,8 @@ class PlayerControlsOverlayTest {
           state = sampleState,
           onBack = {},
           onPlayPause = { playPauseClicked = true },
-          onPrevious = {},
-          onNext = {},
+          onPrevious = { prevClicked = true },
+          onNext = { nextClicked = true },
           onSeekBy = {},
           onSeekTo = {},
           onToggleMute = {},
@@ -92,6 +94,8 @@ class PlayerControlsOverlayTest {
 
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("player_seek_bar").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("player_prev_button").performClick()
+    composeTestRule.onNodeWithTag("player_next_button").performClick()
     composeTestRule.onNodeWithTag("player_play_pause_button").performClick()
     composeTestRule.onNodeWithTag("player_cc_button").performClick()
     composeTestRule.onNodeWithTag("player_fullscreen_button").performClick()
@@ -99,6 +103,8 @@ class PlayerControlsOverlayTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("player_volume_slider").assertIsDisplayed()
 
+    assertTrue(prevClicked)
+    assertTrue(nextClicked)
     assertTrue(playPauseClicked)
     assertTrue(ccClicked)
     assertTrue(fullscreenClicked)

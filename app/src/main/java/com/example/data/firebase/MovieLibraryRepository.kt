@@ -1,7 +1,6 @@
 package com.example.data.firebase
 
 import android.content.Context
-import com.example.R
 import com.example.data.model.Movie
 import com.example.data.model.SavedMovieEntry
 import com.example.data.model.UserProfile
@@ -14,6 +13,8 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -22,34 +23,46 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
+
+data class MyWatchlistSnapshot(
+  val entries: List<SavedMovieEntry>,
+  val hasPendingWrites: Boolean,
+  val isFromCache: Boolean,
+)
 
 class MovieLibraryRepository(
   private val db: FirebaseFirestore,
   private val auth: FirebaseAuth = Firebase.auth,
 ) {
-  constructor(context: Context) : this(
-    FirebaseFirestore.getInstance(
-      context.applicationContext.getString(R.string.firestore_database_id)
-    )
-  )
+  constructor(context: Context) : this(FirestoreClientProvider.getDatabase(context))
 
   private fun requireUserId(): String =
     auth.currentUser?.uid
       ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
 
-  fun observeLibrary(userId: String): Flow<List<SavedMovieEntry>> = flow {
+  fun observeLibrary(userId: String): Flow<List<SavedMovieEntry>> =
+    observeMyWatchlist(userId).map { it.entries }
+
+  fun observeMyWatchlist(userId: String): Flow<MyWatchlistSnapshot> = flow {
     val uid = requireUserId()
     check(uid == userId) { "Authenticated user mismatch." }
-    val path = "users/$uid/library"
+    val path = "users/$uid/$COLLECTION_MY_WATCHLIST"
     emitAll(
       db.collection("users")
         .document(uid)
-        .collection("library")
-        .snapshots()
+        .collection(COLLECTION_MY_WATCHLIST)
+        .snapshots(MetadataChanges.INCLUDE)
         .map { snapshot ->
-          snapshot.toObjects(
-            SavedMovieEntry::class.java,
-            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+          val entries =
+            snapshot.toObjects(
+              SavedMovieEntry::class.java,
+              DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+            )
+          MyWatchlistSnapshot(
+            entries = entries,
+            hasPendingWrites = snapshot.metadata.hasPendingWrites(),
+            isFromCache = snapshot.metadata.isFromCache,
           )
         }
         .catch { error ->
@@ -106,13 +119,15 @@ class MovieLibraryRepository(
       val uid = requireUserId()
       check(uid == user.uid) { "Signed-in user changed; refusing profile write." }
       val docRef = db.collection("users").document(uid)
-      val existing = docRef.get().await()
+      val cached = runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
+      val existing =
+        withTimeoutOrNull(2500L) { docRef.get().await() } ?: cached
       val displayName =
         (user.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: "Cinema Viewer").take(80)
       val email = user.email?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
       val photoUrl = user.photoUrl?.toString()?.take(500)?.takeIf { it.isNotEmpty() }
 
-      if (!existing.exists()) {
+      if (existing == null || !existing.exists()) {
         val createPayload =
           mapOf(
             "userId" to uid,
@@ -139,6 +154,96 @@ class MovieLibraryRepository(
       throw e
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.WRITE, path)
+      Result.failure(e)
+    }
+  }
+
+  /**
+   * Migrates any pre-existing documents from legacy `users/{uid}/library` into
+   * `users/{uid}/my_watchlist` without overwriting newer watchlist entries.
+   */
+  suspend fun migrateLegacyLibraryIfNeeded(userId: String): Result<Int> {
+    val legacyPath = "users/$userId/$COLLECTION_LEGACY_LIBRARY"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Authenticated user mismatch." }
+      val legacySnap =
+        withTimeoutOrNull(3000L) {
+          db.collection("users").document(uid).collection(COLLECTION_LEGACY_LIBRARY).get().await()
+        } ?: return Result.success(0)
+      if (legacySnap.isEmpty) return Result.success(0)
+
+      val watchlistCol =
+        db.collection("users").document(uid).collection(COLLECTION_MY_WATCHLIST)
+      val existingDocs =
+        runCatching { watchlistCol.get(Source.CACHE).await().documents.map { it.id }.toSet() }
+          .getOrDefault(emptySet())
+      var migratedCount = 0
+      val legacyEntries =
+        legacySnap.toObjects(
+          SavedMovieEntry::class.java,
+          DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+        )
+      legacyEntries.forEach { entry ->
+        val safeMovieId = Movie.sanitizeId(entry.movieId.ifBlank { entry.id })
+        if (safeMovieId !in existingDocs) {
+          val destRef = watchlistCol.document(safeMovieId)
+          val destSnap = runCatching { destRef.get().await() }.getOrNull()
+          if (destSnap == null || !destSnap.exists()) {
+            val payload =
+              mapOf(
+                "userId" to uid,
+                "movieId" to safeMovieId,
+                "title" to entry.title.trim().ifBlank { "Untitled Film" }.take(200),
+                "director" to entry.director.trim().take(120),
+                "genre" to entry.genre.trim().ifBlank { "Cinema" }.take(60),
+                "releaseYear" to entry.releaseYear.trim().take(10),
+                "posterUrl" to entry.posterUrl.trim().take(500),
+                "previewUrl" to entry.previewUrl?.trim()?.take(500)?.takeIf { it.isNotEmpty() },
+                "synopsis" to entry.synopsis?.trim()?.take(2000)?.takeIf { it.isNotEmpty() },
+                "runtimeMinutes" to entry.runtimeMinutes.toInt().coerceIn(0, 1000),
+                "contentRating" to entry.contentRating?.trim()?.take(20)?.takeIf { it.isNotEmpty() },
+                "watchStatus" to entry.watchStatusEnum().name,
+                "favorite" to entry.favorite,
+                "personalRating" to entry.personalRating.toInt().coerceIn(0, 5),
+                "personalNote" to entry.personalNote?.trim()?.take(1000)?.takeIf { it.isNotEmpty() },
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              ).filterValues { it != null }
+            destRef.set(payload).await()
+            migratedCount++
+          }
+        }
+      }
+      Result.success(migratedCount)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.LIST, legacyPath)
+      Result.failure(e)
+    }
+  }
+
+  /**
+   * Forces a server sync check and flushes pending local writes to Cloud Firestore backup.
+   */
+  suspend fun syncCloudBackup(): Result<Int> {
+    var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/$COLLECTION_MY_WATCHLIST"
+    return try {
+      val uid = requireUserId()
+      path = "users/$uid/$COLLECTION_MY_WATCHLIST"
+      runCatching { db.waitForPendingWrites().await() }
+      val serverSnap =
+        db.collection("users")
+          .document(uid)
+          .collection(COLLECTION_MY_WATCHLIST)
+          .get(Source.SERVER)
+          .await()
+      Result.success(serverSnap.size())
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.LIST, path)
       Result.failure(e)
     }
   }
@@ -174,10 +279,15 @@ class MovieLibraryRepository(
     personalNote: String?,
   ): Result<Unit> {
     val safeMovieId = Movie.sanitizeId(movie.id)
-    var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/library/$safeMovieId"
+    var path =
+      "users/${auth.currentUser?.uid ?: "unauthenticated"}/$COLLECTION_MY_WATCHLIST/$safeMovieId"
     return try {
       val uid = requireUserId()
-      val docRef = db.collection("users").document(uid).collection("library").document(safeMovieId)
+      val docRef =
+        db.collection("users")
+          .document(uid)
+          .collection(COLLECTION_MY_WATCHLIST)
+          .document(safeMovieId)
       path = docRef.path
 
       val safeTitle = movie.title.trim().ifBlank { "Untitled Film" }.take(200)
@@ -192,8 +302,12 @@ class MovieLibraryRepository(
       val safeRating = personalRating.coerceIn(0, 5)
       val safeNote = personalNote?.trim()?.take(1000)
 
-      val snapshot = docRef.get().await()
-      if (!snapshot.exists()) {
+      val cached = runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
+      val existingSnapshot =
+        if (cached != null && cached.exists()) cached
+        else withTimeoutOrNull(2000L) { docRef.get().await() } ?: cached
+
+      if (existingSnapshot == null || !existingSnapshot.exists()) {
         val createPayload =
           mapOf(
             "userId" to uid,
@@ -246,10 +360,15 @@ class MovieLibraryRepository(
 
   suspend fun removeFromLibrary(movieId: String): Result<Unit> {
     val safeMovieId = Movie.sanitizeId(movieId)
-    var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/library/$safeMovieId"
+    var path =
+      "users/${auth.currentUser?.uid ?: "unauthenticated"}/$COLLECTION_MY_WATCHLIST/$safeMovieId"
     return try {
       val uid = requireUserId()
-      val docRef = db.collection("users").document(uid).collection("library").document(safeMovieId)
+      val docRef =
+        db.collection("users")
+          .document(uid)
+          .collection(COLLECTION_MY_WATCHLIST)
+          .document(safeMovieId)
       path = docRef.path
       docRef.delete().await()
       Result.success(Unit)
@@ -259,5 +378,10 @@ class MovieLibraryRepository(
       handleFirestoreError(e, OperationType.DELETE, path)
       Result.failure(e)
     }
+  }
+
+  companion object {
+    const val COLLECTION_MY_WATCHLIST = "my_watchlist"
+    const val COLLECTION_LEGACY_LIBRARY = "library"
   }
 }

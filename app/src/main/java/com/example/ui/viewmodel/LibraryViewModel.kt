@@ -32,7 +32,7 @@ sealed interface LibraryUiState {
 
 enum class LibraryFilter(val label: String) {
   ALL("All"),
-  WATCHLIST("Watchlist"),
+  WATCHLIST("My Watchlist"),
   WATCHING("Watching"),
   WATCHED("Watched"),
   FAVORITES("Favorites"),
@@ -43,11 +43,18 @@ class LibraryViewModel(
   private val currentUserId: String,
 ) : ViewModel() {
 
+  private val _isSyncPending = MutableStateFlow(false)
+  val isSyncPending: StateFlow<Boolean> = _isSyncPending.asStateFlow()
+
+  private val _isManualSyncing = MutableStateFlow(false)
+  val isManualSyncing: StateFlow<Boolean> = _isManualSyncing.asStateFlow()
+
   val libraryState: StateFlow<LibraryUiState> =
     libraryRepository
-      .observeLibrary(currentUserId)
-      .map<List<SavedMovieEntry>, LibraryUiState> { list ->
-        val sorted = list.sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+      .observeMyWatchlist(currentUserId)
+      .map<com.example.data.firebase.MyWatchlistSnapshot, LibraryUiState> { snap ->
+        _isSyncPending.value = snap.hasPendingWrites
+        val sorted = snap.entries.sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
         LibraryUiState.Success(sorted)
       }
       .catch { error ->
@@ -57,8 +64,8 @@ class LibraryViewModel(
             .firstOrNull()
         if (firestoreError == null && error is CancellationException) throw error
         val rootError = firestoreError ?: error
-        Log.w(TAG, "Error observing library", rootError)
-        emit(LibraryUiState.Error(rootError.message ?: "Failed to load your movie library"))
+        Log.w(TAG, "Error observing My Watchlist", rootError)
+        emit(LibraryUiState.Error(rootError.message ?: "Failed to load My Watchlist"))
       }
       .stateIn(
         scope = viewModelScope,
@@ -93,8 +100,36 @@ class LibraryViewModel(
   private val _isSaving = MutableStateFlow(false)
   val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
 
+  init {
+    viewModelScope.launch {
+      libraryRepository.migrateLegacyLibraryIfNeeded(currentUserId)
+    }
+  }
+
   fun syncUserProfile(user: FirebaseUser) {
-    viewModelScope.launch { libraryRepository.ensureUserProfile(user) }
+    viewModelScope.launch {
+      libraryRepository.ensureUserProfile(user).onFailure { err ->
+        _actionMessage.value = err.localizedMessage ?: "Could not sync cloud profile"
+      }
+    }
+  }
+
+  fun syncBackupNow() {
+    if (_isManualSyncing.value) return
+    viewModelScope.launch {
+      _isManualSyncing.value = true
+      libraryRepository
+        .syncCloudBackup()
+        .onSuccess { count ->
+          _isSyncPending.value = false
+          _actionMessage.value = "Backed up $count title(s) in My Watchlist to Cloud"
+        }
+        .onFailure { err ->
+          _actionMessage.value =
+            err.localizedMessage ?: "Saved locally on device — will sync when online"
+        }
+      _isManualSyncing.value = false
+    }
   }
 
   fun importGuestEntries(guestEntries: List<SavedMovieEntry>, onImported: () -> Unit) {
@@ -114,7 +149,7 @@ class LibraryViewModel(
       }
       if (syncedAny) {
         onImported()
-        _actionMessage.value = "Synced ${guestEntries.size} saved title(s) to your account"
+        _actionMessage.value = "Synced ${guestEntries.size} saved title(s) to My Watchlist"
       }
     }
   }
@@ -150,11 +185,11 @@ class LibraryViewModel(
       result
         .onSuccess {
           _actionMessage.value =
-            if (existingEntry == null) "Added \"${movie.title}\" to Watchlist"
-            else "Removed \"${movie.title}\" from Library"
+            if (existingEntry == null) "Added \"${movie.title}\" to My Watchlist"
+            else "Removed \"${movie.title}\" from My Watchlist"
         }
         .onFailure { err ->
-          _actionMessage.value = err.localizedMessage ?: "Failed to update watchlist"
+          _actionMessage.value = err.localizedMessage ?: "Failed to update My Watchlist"
         }
     }
   }
@@ -178,7 +213,8 @@ class LibraryViewModel(
       result
         .onSuccess {
           _actionMessage.value =
-            if (nextFav) "Starred \"${movie.title}\" as favorite" else "Removed from favorites"
+            if (nextFav) "Added \"${movie.title}\" to Favorites"
+            else "Removed \"${movie.title}\" from Favorites"
         }
         .onFailure { err ->
           _actionMessage.value = err.localizedMessage ?: "Failed to update favorite"
@@ -205,7 +241,7 @@ class LibraryViewModel(
         )
       _isSaving.value = false
       result
-        .onSuccess { _actionMessage.value = "Saved \"${movie.title}\" to your library" }
+        .onSuccess { _actionMessage.value = "Saved \"${movie.title}\" to My Watchlist" }
         .onFailure { err ->
           _actionMessage.value = err.localizedMessage ?: "Failed to save movie details"
         }
@@ -217,7 +253,7 @@ class LibraryViewModel(
       _isSaving.value = true
       libraryRepository
         .removeFromLibrary(movieId)
-        .onSuccess { _actionMessage.value = "Removed \"$title\" from your library" }
+        .onSuccess { _actionMessage.value = "Removed \"$title\" from My Watchlist" }
         .onFailure { err ->
           _actionMessage.value = err.localizedMessage ?: "Failed to remove movie"
         }

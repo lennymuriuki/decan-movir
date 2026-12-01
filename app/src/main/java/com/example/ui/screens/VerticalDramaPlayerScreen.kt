@@ -361,7 +361,7 @@ fun VerticalDramaPlayerScreen(
       val base = catalogRepository.getMovieDetail(activeMovieId) ?: movie
       val bridged =
         if (base != null && base.subjectId.isBlank()) {
-          catalogRepository.resolvePlayableSubject(base) ?: base
+          catalogRepository.resolvePlayableSubject(base, verifyStream = true) ?: base
         } else {
           base
         }

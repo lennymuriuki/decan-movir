@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Language
@@ -89,6 +90,10 @@ fun SettingsScreen(
   userDisplayName: String?,
   userEmail: String?,
   userPhotoUrl: String?,
+  isSyncPending: Boolean = false,
+  isManualSyncing: Boolean = false,
+  savedWatchlistCount: Int = 0,
+  onSyncBackupNow: () -> Unit = {},
   onSignOut: (() -> Unit)?,
   onAuthSuccess: () -> Unit,
   onSetThemeMode: (AppThemeMode) -> Unit,
@@ -198,17 +203,44 @@ fun SettingsScreen(
               Text(
                 text =
                   when {
+                    isSignedIn && isSyncPending ->
+                      "$savedWatchlistCount title(s) in My Watchlist • Syncing offline edits…"
                     isSignedIn ->
-                      userEmail?.ifBlank { "Cloud Watchlist Sync Active" }
-                        ?: "Cloud Watchlist Sync Active"
+                      buildString {
+                        if (!userEmail.isNullOrBlank()) append("$userEmail • ")
+                        append("$savedWatchlistCount title(s) backed up to Cloud")
+                      }
                     isFirebaseConfigured ->
-                      "Local watchlist, streaming & downloads active. Sign in anytime (optional) to sync."
+                      "Local watchlist, streaming & downloads active. Sign in anytime to back up to Cloud."
                     else ->
                       "Local watchlist, streaming & offline downloads are active on this device."
                   },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
+            }
+          }
+
+          if (isSignedIn) {
+            FilledTonalButton(
+              onClick = onSyncBackupNow,
+              enabled = !isManualSyncing,
+              shape = MaterialTheme.shapes.medium,
+              modifier = Modifier.fillMaxWidth().testTag("settings_sync_backup_button"),
+            ) {
+              if (isManualSyncing) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Backing up My Watchlist…")
+              } else {
+                Icon(
+                  imageVector = Icons.Filled.CloudSync,
+                  contentDescription = null,
+                  modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Sync & Back Up My Watchlist Now")
+              }
             }
           }
 
@@ -788,7 +820,11 @@ fun SettingsScreen(
           }
           Text(
             text =
-              "Series go into ${appSettings.storageLocation.pathHint}/Series/<Title>/ and movies into ${appSettings.storageLocation.pathHint}/Movies/<Title>/.",
+              if (appSettings.storageLocation == DownloadStorageLocation.DEVICE_ROOT) {
+                "Movies and episodes save directly to your Download/ root directory without nested subfolders."
+              } else {
+                "Series go into ${appSettings.storageLocation.pathHint}/Series/<Title>/ and movies into ${appSettings.storageLocation.pathHint}/Movies/<Title>/."
+              },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )

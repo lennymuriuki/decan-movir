@@ -44,6 +44,8 @@ import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Hd
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -72,6 +74,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -112,6 +115,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private data class PlayerQueueEntry(
+  val movieId: String,
+  val season: Int = 0,
+  val episode: Int = 0,
+)
+
 @Composable
 fun MediaPlayerScreen(
   movieId: String,
@@ -142,16 +151,34 @@ fun MediaPlayerScreen(
     }
 
   var activeMovieId by remember(movieId) { mutableStateOf(movieId) }
+  var movieHistoryStack by remember(movieId) { mutableStateOf<List<PlayerQueueEntry>>(emptyList()) }
   var movie by remember(activeMovieId) {
-    mutableStateOf(catalogRepository.getCachedMovie(activeMovieId) ?: savedEntry?.toMovie())
+    val initialMatch =
+      catalogRepository.getCachedMovie(activeMovieId)
+        ?: if (activeMovieId == movieId) {
+          savedEntry?.toMovie()
+        } else {
+          (savedLibraryMap[activeMovieId] ?: savedLibraryMap[Movie.sanitizeId(activeMovieId)])
+            ?.toMovie()
+        }
+    mutableStateOf(initialMatch)
   }
   var dubs by remember(activeMovieId) { mutableStateOf<List<MovieBoxDub>>(emptyList()) }
   var seasons by remember(activeMovieId) { mutableStateOf<List<MovieBoxSeason>>(emptyList()) }
-  var selectedSeason by remember(activeMovieId) { mutableIntStateOf(initialSeason) }
-  var selectedEpisode by remember(activeMovieId) { mutableIntStateOf(initialEpisode) }
+  var selectedSeason by remember(movieId) { mutableIntStateOf(initialSeason) }
+  var selectedEpisode by remember(movieId) { mutableIntStateOf(initialEpisode) }
   var streams by remember(activeMovieId) { mutableStateOf<List<MovieBoxStream>>(emptyList()) }
   var subtitles by remember(activeMovieId) { mutableStateOf<List<MovieBoxSubtitle>>(emptyList()) }
   var recommendations by remember(activeMovieId) { mutableStateOf<List<Movie>>(emptyList()) }
+  var fallbackQueue by remember(activeMovieId) {
+    mutableStateOf(
+      catalogRepository.getPlayQueueCandidates(
+        excludeMovieId = activeMovieId,
+        genreHint = movie?.genre,
+        limit = 15,
+      )
+    )
+  }
 
   var activeStream by remember { mutableStateOf<MovieBoxStream?>(null) }
   var activeSubtitle by remember { mutableStateOf<MovieBoxSubtitle?>(null) }
@@ -228,7 +255,7 @@ fun MediaPlayerScreen(
     val resolvedMovieId =
       currentM?.id?.takeIf { it.isNotBlank() }
         ?: task?.movieId?.takeIf { it.isNotBlank() }
-        ?: movieId
+        ?: activeMovieId
     val resolvedTitle =
       localTitle?.takeIf { it.isNotBlank() }
         ?: task?.cleanDisplayTitle?.takeIf { it.isNotBlank() }
@@ -454,7 +481,7 @@ fun MediaPlayerScreen(
       val recDeferred = scope.async { catalogRepository.getRecommendations(sid, movie?.genre) }
       val rich = catalogRepository.getMovieBoxRichDetail(sid)
       if (rich != null) {
-        movie = rich.movie
+        movie = movie?.let { base -> catalogRepository.mergeWithRichDetail(base, rich.movie) } ?: rich.movie
         dubs = rich.dubs
         seasons = rich.seasons
         val se =
@@ -472,11 +499,17 @@ fun MediaPlayerScreen(
         resolveEpisodeOrMovieStreams(sid, selectedSeason, selectedEpisode, movie?.detailPath)
       }
       recommendations = recDeferred.await().filter { it.id != activeMovieId }
+      fallbackQueue =
+        catalogRepository.getPlayQueueCandidates(
+          excludeMovieId = activeMovieId,
+          genreHint = movie?.genre,
+          limit = 15,
+        )
     } else {
       val fetchedDetail = catalogRepository.getMovieDetail(activeMovieId) ?: movie
       val resolvedMovie =
         if (fetchedDetail != null && fetchedDetail.subjectId.isBlank()) {
-          catalogRepository.resolvePlayableSubject(fetchedDetail) ?: fetchedDetail
+          catalogRepository.resolvePlayableSubject(fetchedDetail, verifyStream = true) ?: fetchedDetail
         } else {
           fetchedDetail
         }
@@ -488,7 +521,9 @@ fun MediaPlayerScreen(
       if (sid.isNotBlank()) {
         val rich = catalogRepository.getMovieBoxRichDetail(sid)
         if (rich != null) {
-          movie = rich.movie
+          movie =
+            resolvedMovie?.let { base -> catalogRepository.mergeWithRichDetail(base, rich.movie) }
+              ?: rich.movie
           dubs = rich.dubs
           seasons = rich.seasons
           val se =
@@ -507,15 +542,77 @@ fun MediaPlayerScreen(
         }
       } else {
         isLoadingMedia = false
+        playerError =
+          if (!resolvedMovie?.previewUrl.isNullOrBlank()) null
+          else "No full stream found for this title yet. Tap Download below to re-scan mirrors."
       }
       recommendations = recDeferred.await().filter { it.id != activeMovieId }
+      fallbackQueue =
+        catalogRepository.getPlayQueueCandidates(
+          excludeMovieId = activeMovieId,
+          genreHint = movie?.genre,
+          limit = 15,
+        )
     }
   }
+
+  val visitedMovieIds =
+    remember(movieHistoryStack, activeMovieId) {
+      movieHistoryStack.map { it.movieId }.toSet() + activeMovieId
+    }
+  val upNextQueue =
+    remember(recommendations, fallbackQueue, visitedMovieIds) {
+      (recommendations + fallbackQueue)
+        .filter { it.id.isNotBlank() && it.id !in visitedMovieIds }
+        .distinctBy { it.id }
+    }
 
   val playbackUrl =
     localPlayUri?.takeIf { it.isNotBlank() } ?: activeStream?.url ?: movie?.previewUrl
   val playbackHeaders =
     if (!localPlayUri.isNullOrBlank()) emptyMap() else activeStream?.headers.orEmpty()
+
+  fun switchToMovieInPlayer(
+    targetId: String,
+    pushCurrentToHistory: Boolean,
+    targetSeason: Int = 0,
+    targetEpisode: Int = 0,
+  ) {
+    if (targetId.isBlank()) return
+    if (currentPositionMs >= 2_000L) {
+      persistWatchProgress(currentPositionMs, durationMs)
+    }
+    if (pushCurrentToHistory && activeMovieId.isNotBlank() && activeMovieId != targetId) {
+      movieHistoryStack =
+        movieHistoryStack +
+          PlayerQueueEntry(
+            movieId = activeMovieId,
+            season = selectedSeason,
+            episode = selectedEpisode,
+          )
+    }
+    runCatching {
+      mediaPlayer?.stop()
+      mediaPlayer?.release()
+    }
+    mediaPlayer = null
+    isPlaying = false
+    isBuffering = true
+    isLoadingMedia = true
+    playerError = null
+    activeStream = null
+    streams = emptyList()
+    activeSubtitle = null
+    subtitles = emptyList()
+    subtitleCues = emptyList()
+    pendingSeekMs = 0L
+    currentPositionMs = 0L
+    durationMs = 0L
+    upNextDismissed = false
+    selectedSeason = targetSeason
+    selectedEpisode = targetEpisode
+    activeMovieId = targetId
+  }
 
   fun switchToEpisode(newSeason: Int, newEpisode: Int) {
     val sid = movie?.subjectId.orEmpty()
@@ -534,11 +631,18 @@ fun MediaPlayerScreen(
         switchToEpisode(selectedSeason, selectedEpisode + 1)
       } else {
         val nextSeason = seasons.firstOrNull { it.season > selectedSeason }
-        if (nextSeason != null) switchToEpisode(nextSeason.season, 1)
-        else recommendations.firstOrNull()?.let { onSwitchMovie(it.id) }
+        if (nextSeason != null) {
+          switchToEpisode(nextSeason.season, 1)
+        } else if (localPlayUri.isNullOrBlank()) {
+          upNextQueue.firstOrNull()?.let { nextItem ->
+            switchToMovieInPlayer(nextItem.id, pushCurrentToHistory = true)
+          }
+        }
       }
-    } else {
-      recommendations.firstOrNull()?.let { onSwitchMovie(it.id) }
+    } else if (localPlayUri.isNullOrBlank()) {
+      upNextQueue.firstOrNull()?.let { nextItem ->
+        switchToMovieInPlayer(nextItem.id, pushCurrentToHistory = true)
+      }
     }
   }
 
@@ -550,6 +654,15 @@ fun MediaPlayerScreen(
       val prevSeason = seasons.lastOrNull { it.season < selectedSeason }
       if (prevSeason != null) {
         switchToEpisode(prevSeason.season, prevSeason.episodeCount)
+      } else if (localPlayUri.isNullOrBlank() && movieHistoryStack.isNotEmpty()) {
+        val prevEntry = movieHistoryStack.last()
+        movieHistoryStack = movieHistoryStack.dropLast(1)
+        switchToMovieInPlayer(
+          targetId = prevEntry.movieId,
+          pushCurrentToHistory = false,
+          targetSeason = prevEntry.season,
+          targetEpisode = prevEntry.episode,
+        )
       } else {
         runCatching {
           mediaPlayer?.seekTo(0)
@@ -570,7 +683,17 @@ fun MediaPlayerScreen(
   // Prepare MediaPlayer when URL or SurfaceHolder changes
   LaunchedEffect(playbackUrl, surfaceHolderRef) {
     val holder = surfaceHolderRef ?: return@LaunchedEffect
-    val url = playbackUrl ?: return@LaunchedEffect
+    val url = playbackUrl
+    if (url == null) {
+      runCatching {
+        mediaPlayer?.stop()
+        mediaPlayer?.release()
+      }
+      mediaPlayer = null
+      isPlaying = false
+      isBuffering = false
+      return@LaunchedEffect
+    }
 
     if (currentPositionMs > 2_000L && pendingSeekMs == 0L) {
       pendingSeekMs = currentPositionMs
@@ -625,7 +748,10 @@ fun MediaPlayerScreen(
         durationMs = completedDuration
         currentPositionMs = completedDuration
         persistWatchProgress(completedDuration, completedDuration)
-        if (appSettings.autoPlayNextEpisode && seasons.isNotEmpty()) goToNextEpisode()
+        val canAutoAdvance =
+          appSettings.autoPlayNextEpisode &&
+            (seasons.isNotEmpty() || (localPlayUri.isNullOrBlank() && upNextQueue.isNotEmpty()))
+        if (canAutoAdvance) goToNextEpisode()
         else controlsVisible = true
       }
       mp.setOnInfoListener { _, what, _ ->
@@ -710,17 +836,25 @@ fun MediaPlayerScreen(
     seasons.isNotEmpty() &&
       ((currentSeasonObjForNext != null && selectedEpisode < currentSeasonObjForNext.episodeCount) ||
         seasons.any { it.season > selectedSeason })
+  val hasNextQueuedItem = hasNextEpInSeries || (localPlayUri.isNullOrBlank() && upNextQueue.isNotEmpty())
   val remainingSec = ((durationMs - currentPositionMs) / 1000L).toInt()
   val upNextSeconds =
     if (
       appSettings.autoPlayNextEpisode &&
-        hasNextEpInSeries &&
+        hasNextQueuedItem &&
         !upNextDismissed &&
         durationMs > 30_000L &&
         remainingSec in 1..15 &&
         isPlaying
     ) remainingSec
     else null
+
+  val canGoPrevious =
+    seasons.isNotEmpty() ||
+      (localPlayUri.isNullOrBlank() && movieHistoryStack.isNotEmpty()) ||
+      currentPositionMs > 2000L
+  val canGoNext =
+    seasons.isNotEmpty() || (localPlayUri.isNullOrBlank() && upNextQueue.isNotEmpty())
 
   val overlayState =
     PlayerOverlayState(
@@ -739,8 +873,8 @@ fun MediaPlayerScreen(
       controlsVisible = controlsVisible,
       zoomFill = zoomFill,
       hasPlaybackUrl = playbackUrl != null,
-      canGoPrevious = seasons.isNotEmpty() || currentPositionMs > 2000L,
-      canGoNext = seasons.isNotEmpty() || recommendations.isNotEmpty(),
+      canGoPrevious = canGoPrevious,
+      canGoNext = canGoNext,
       canDownload = movie != null && localPlayUri.isNullOrBlank(),
       ccActive = activeSubtitle != null,
       currentPositionMs = currentPositionMs,
@@ -1057,7 +1191,46 @@ fun MediaPlayerScreen(
               )
             }
 
+            val activeSavedEntry =
+              remember(savedLibraryMap, currentMovie, savedEntry, activeMovieId) {
+                currentMovie?.let { cm ->
+                  savedLibraryMap[cm.id] ?: savedLibraryMap[Movie.sanitizeId(cm.id)]
+                } ?: (if (activeMovieId == movieId) savedEntry else null)
+              }
+
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              item {
+                OutlinedButton(
+                  onClick = { goToPreviousEpisode() },
+                  enabled = canGoPrevious,
+                  shape = MaterialTheme.shapes.large,
+                  modifier = Modifier.testTag("player_quick_prev_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.SkipPrevious,
+                    contentDescription = "Previous stream",
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text("Prev")
+                }
+              }
+              item {
+                FilledTonalButton(
+                  onClick = { goToNextEpisode() },
+                  enabled = canGoNext,
+                  shape = MaterialTheme.shapes.large,
+                  modifier = Modifier.testTag("player_quick_next_button"),
+                ) {
+                  Text("Next")
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Icon(
+                    imageVector = Icons.Filled.SkipNext,
+                    contentDescription = "Next stream",
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+              }
               item {
                 FilledTonalButton(
                   onClick = { showSettingsSheet = true },
@@ -1120,12 +1293,13 @@ fun MediaPlayerScreen(
                   ) {
                     Icon(
                       imageVector =
-                        if (savedEntry != null) Icons.Filled.Bookmark else Icons.Filled.BookmarkAdd,
+                        if (activeSavedEntry != null) Icons.Filled.Bookmark
+                        else Icons.Filled.BookmarkAdd,
                       contentDescription = null,
                       modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (savedEntry != null) "Saved" else "Watchlist")
+                    Text(if (activeSavedEntry != null) "Saved" else "Watchlist")
                   }
                 }
                 item {
@@ -1179,7 +1353,12 @@ fun MediaPlayerScreen(
                 items(dubs, key = { it.subjectId }) { dub ->
                   FilterChip(
                     selected = dub.subjectId == currentMovie?.subjectId,
-                    onClick = { activeMovieId = "mbox_${dub.subjectId}" },
+                    onClick = {
+                      switchToMovieInPlayer(
+                        targetId = "mbox_${dub.subjectId}",
+                        pushCurrentToHistory = true,
+                      )
+                    },
                     label = { Text(dub.langName) },
                   )
                 }
@@ -1215,13 +1394,11 @@ fun MediaPlayerScreen(
               for (rec in rowItems) {
                 PlayerRecommendationPosterCard(
                   movie = rec,
-                  isSaved = savedLibraryMap.containsKey(rec.id),
+                  isSaved =
+                    savedLibraryMap.containsKey(rec.id) ||
+                      savedLibraryMap.containsKey(Movie.sanitizeId(rec.id)),
                   onPlay = {
-                    pendingSeekMs = 0L
-                    currentPositionMs = 0L
-                    selectedSeason = 0
-                    selectedEpisode = 0
-                    activeMovieId = rec.id
+                    switchToMovieInPlayer(targetId = rec.id, pushCurrentToHistory = true)
                   },
                   onToggleWatchlist = { onToggleWatchlist(rec) },
                   modifier = Modifier.weight(1f),

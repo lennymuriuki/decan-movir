@@ -74,6 +74,43 @@ service cloud.firestore {
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
+      match /my_watchlist/{movieId} {
+        allow get: if isOwner(userId) && isValidId(movieId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(movieId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'movieId', 'title', 'director', 'genre',
+                           'releaseYear', 'posterUrl', 'runtimeMinutes',
+                           'watchStatus', 'favorite', 'personalRating',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'movieId', 'title', 'director', 'genre',
+                           'releaseYear', 'posterUrl', 'previewUrl', 'synopsis',
+                           'runtimeMinutes', 'contentRating', 'watchStatus',
+                           'favorite', 'personalRating', 'personalNote',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidSavedMovieEntry(incoming(), userId, movieId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(movieId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().movieId == existing().movieId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidSavedMovieEntry(incoming(), userId, movieId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'director', 'genre', 'releaseYear', 'posterUrl',
+                           'previewUrl', 'synopsis', 'runtimeMinutes', 'contentRating',
+                           'watchStatus', 'favorite', 'personalRating', 'personalNote',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(movieId);
+      }
+
       match /library/{movieId} {
         allow get: if isOwner(userId) && isValidId(movieId);
         allow list: if isOwner(userId);

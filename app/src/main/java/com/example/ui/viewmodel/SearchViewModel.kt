@@ -40,6 +40,7 @@ class SearchViewModel(
   val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
 
   private var searchJob: Job? = null
+  private var scanJob: Job? = null
 
   init {
     viewModelScope.launch {
@@ -110,6 +111,20 @@ class SearchViewModel(
         suggestions = if (query.trim().length >= 2) suggestions else emptyList(),
         isOfflineFallback = offline,
       )
+    }
+    val snapshot = _uiState.value.results
+    val unresolved = snapshot.filter { it.subjectId.isBlank() }
+    if (unresolved.isNotEmpty()) {
+      scanJob?.cancel()
+      scanJob =
+        viewModelScope.launch {
+          val resolved = catalogRepository.scanPlayableAvailability(unresolved, limit = 18)
+          if (resolved.isNotEmpty()) {
+            _uiState.update { st ->
+              st.copy(results = st.results.map { item -> resolved[item.id] ?: item })
+            }
+          }
+        }
     }
   }
 }

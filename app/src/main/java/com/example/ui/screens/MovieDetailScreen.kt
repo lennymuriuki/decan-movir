@@ -91,7 +91,7 @@ fun MovieDetailScreen(
   catalogRepository: MovieCatalogRepository,
   allowMeteredDownloads: Boolean,
   includeSubtitlesInBatch: Boolean,
-  storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
+  storageLocation: DownloadStorageLocation = DownloadStorageLocation.DEVICE_ROOT,
   onChangeStorageLocation: (DownloadStorageLocation) -> Unit = {},
   notifyDownloads: Boolean = true,
   isSaving: Boolean,

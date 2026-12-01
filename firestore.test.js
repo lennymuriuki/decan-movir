@@ -278,3 +278,112 @@ test("Library entries: Kotlin-mirrored create, update, list, delete, and negativ
       .delete()
   );
 });
+
+test("My Watchlist entries: unauthenticated denial, create, favorite toggle, validation, and cross-user isolation", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const movieId = "tmdb_movie_693134";
+  const created = new Date(Date.now() - 10000);
+
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("my_watchlist").get()
+  );
+  await assertFails(
+    unauthDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("my_watchlist")
+      .doc(movieId)
+      .set(validMoviePayload(ALICE_UID, movieId))
+  );
+
+  // Create in My Watchlist
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("my_watchlist")
+      .doc(movieId)
+      .set(validMoviePayload(ALICE_UID, movieId, { createdAt: created, updatedAt: created }))
+  );
+
+  // List My Watchlist
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("my_watchlist").get()
+  );
+
+  // Toggle favorite on and off
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("my_watchlist")
+      .doc(movieId)
+      .update({
+        favorite: true,
+        updatedAt: new Date(Date.now() - 2000),
+      })
+  );
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("my_watchlist")
+      .doc(movieId)
+      .update({
+        favorite: false,
+        watchStatus: "WATCHED",
+        updatedAt: new Date(Date.now() - 1000),
+      })
+  );
+
+  // Reject immutable movieId mutation
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("my_watchlist")
+      .doc(movieId)
+      .update({
+        movieId: "other_movie",
+        updatedAt: new Date(Date.now() - 500),
+      })
+  );
+
+  // Reject ghost field on update
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("my_watchlist")
+      .doc(movieId)
+      .update({
+        extraField: "bad",
+        updatedAt: new Date(Date.now() - 500),
+      })
+  );
+
+  // Cross-user isolation
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("my_watchlist").get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("my_watchlist")
+      .doc(movieId)
+      .delete()
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("my_watchlist")
+      .doc(movieId)
+      .delete()
+  );
+});

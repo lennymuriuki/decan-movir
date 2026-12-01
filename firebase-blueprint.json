@@ -137,9 +137,13 @@
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private viewer profile and preferences."
     },
+    "/users/{userId}/my_watchlist/{movieId}": {
+      "schema": { "$ref": "#/entities/SavedMovieEntry" },
+      "description": "User-scoped My Watchlist collection backed by Firestore local cache and cloud sync, including favorites, watch progress, and personal reviews."
+    },
     "/users/{userId}/library/{movieId}": {
       "schema": { "$ref": "#/entities/SavedMovieEntry" },
-      "description": "User-scoped movie watchlist, watched history, favorites, and personal reviews."
+      "description": "Legacy user-scoped library path retained for backward-compatible migration into my_watchlist."
     }
   }
 }
