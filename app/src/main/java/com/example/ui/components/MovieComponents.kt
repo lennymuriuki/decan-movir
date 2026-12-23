@@ -78,13 +78,19 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
+import com.example.DecanApplication
 import com.example.R
 import com.example.data.model.Movie
 import com.example.data.model.SavedMovieEntry
 import com.example.data.model.WatchStatus
+import com.example.ui.player.PlayerFactoryHelper
 import com.example.util.UrlValidator
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 @Composable
 fun MoviePosterImage(
@@ -101,33 +107,22 @@ fun MoviePosterImage(
       modifier = modifier,
     )
   } else {
-    SubcomposeAsyncImage(
-      model = ImageRequest.Builder(context).data(imageUrl).crossfade(true).build(),
+    val fallbackPainter = painterResource(id = R.drawable.img_hero_fallback)
+    val lowRam = remember(context) { DecanApplication.isLowRamDevice(context) }
+    AsyncImage(
+      model =
+        ImageRequest.Builder(context)
+          .data(imageUrl)
+          .crossfade(!lowRam)
+          .precision(Precision.INEXACT)
+          .allowRgb565(lowRam)
+          .build(),
+      placeholder = fallbackPainter,
+      error = fallbackPainter,
+      fallback = fallbackPainter,
       contentDescription = contentDescription,
       contentScale = ContentScale.Crop,
       modifier = modifier,
-      loading = {
-        Box(
-          modifier =
-            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHigh),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = Icons.Filled.Movie,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-            modifier = Modifier.size(32.dp),
-          )
-        }
-      },
-      error = {
-        Image(
-          painter = painterResource(id = R.drawable.img_hero_fallback),
-          contentDescription = contentDescription,
-          contentScale = ContentScale.Crop,
-          modifier = Modifier.fillMaxSize(),
-        )
-      },
     )
   }
 }
@@ -205,8 +200,8 @@ fun MoviePosterCard(
         modifier =
           Modifier.align(Alignment.TopEnd)
             .padding(badgePadding)
-            .size(if (compact) 30.dp else 36.dp)
             .minimumInteractiveComponentSize()
+            .size(if (compact) 30.dp else 36.dp)
             .testTag("quick_watchlist_${movie.id}"),
       ) {
         Icon(
@@ -572,25 +567,22 @@ fun TrailerVideoPlayer(
   var isBuffering by remember(previewUrl) { mutableStateOf(autoPlay) }
   var hasError by remember(previewUrl) { mutableStateOf(false) }
 
+  val lifecycleOwner = LocalLifecycleOwner.current
   val exoPlayer = remember(previewUrl, headers) {
-    val httpFactory =
-      DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).apply {
-        if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
-      }
-    val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
-    ExoPlayer.Builder(context)
-      .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-      .build()
-      .apply {
-        repeatMode = Player.REPEAT_MODE_ONE
-        playWhenReady = autoPlay
-        volume = if (isMuted) 0f else 1f
-        setMediaItem(MediaItem.fromUri(previewUrl))
-        prepare()
-      }
+    PlayerFactoryHelper.buildResilientExoPlayer(
+      context = context,
+      headers = headers,
+      handleAudioFocus = !isMuted,
+    ).apply {
+      repeatMode = Player.REPEAT_MODE_ONE
+      playWhenReady = autoPlay
+      volume = if (isMuted) 0f else 1f
+      setMediaItem(MediaItem.fromUri(previewUrl))
+      prepare()
+    }
   }
 
-  DisposableEffect(exoPlayer) {
+  DisposableEffect(exoPlayer, lifecycleOwner) {
     val listener =
       object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -606,10 +598,18 @@ fun TrailerVideoPlayer(
           isBuffering = false
           isPlaying = false
           hasError = true
+          PlayerFactoryHelper.classifyAndLogPlaybackError("TrailerPlayer", error)
         }
       }
+    val lifecycleObserver = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+        exoPlayer.pause()
+      }
+    }
     exoPlayer.addListener(listener)
+    lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
     onDispose {
+      lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
       exoPlayer.removeListener(listener)
       exoPlayer.release()
     }

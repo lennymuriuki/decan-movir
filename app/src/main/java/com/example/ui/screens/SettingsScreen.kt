@@ -199,7 +199,8 @@ fun SettingsScreen(
     }
 
   if (showDiagnosticsDialog) {
-    val logText = remember(diagnosticEntries) { AppCrashLogStore.exportAsText() }
+    val logText =
+      remember(diagnosticEntries) { AppCrashLogStore.exportDiagnosticReport(context) }
     AlertDialog(
       onDismissRequest = { showDiagnosticsDialog = false },
       title = { Text("Diagnostics & Crash Logs") },

@@ -236,6 +236,24 @@ object StreamDownloadManager {
           "Storage permission required on Android 9 and below. Grant permission or choose App Folder."
         )
       }
+      val folderName = sanitizeFolderName(movieTitle)
+      val existingDuplicate =
+        findDuplicateTask(
+          context = context,
+          url = stream.url,
+          folderName = folderName,
+          movieId = movieId,
+          season = season,
+          episode = episode,
+          qualityLabel = stream.quality,
+          isSubtitle = false,
+        )
+      if (existingDuplicate != null) {
+        if (existingDuplicate.isFailed && existingDuplicate.isWorkManaged) {
+          retryDownload(context, existingDuplicate.id)
+        }
+        return@runCatching existingDuplicate.id
+      }
       val ext = if (stream.format.equals("MKV", ignoreCase = true)) "mkv" else "mp4"
       val mime = if (ext == "mkv") "video/x-matroska" else "video/mp4"
       val relPath =
@@ -414,6 +432,21 @@ object StreamDownloadManager {
           "Storage permission required on Android 9 and below to save subtitles to shared storage."
         )
       }
+      val folderName = sanitizeFolderName(movieTitle)
+      val existingSub =
+        findDuplicateTask(
+          context = context,
+          url = subtitle.url,
+          folderName = folderName,
+          movieId = movieId,
+          season = season,
+          episode = episode,
+          qualityLabel = "CC",
+          isSubtitle = true,
+        )
+      if (existingSub != null) {
+        return@runCatching existingSub.id
+      }
       val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
       val langTag = sanitizeFilename(subtitle.language).take(24)
       val relPath =
@@ -433,6 +466,8 @@ object StreamDownloadManager {
           .setTitle("$movieTitle$labelEp • ${subtitle.language} (.srt)")
           .setDescription("Decan Movie • Subtitle • $relPath")
           .setMimeType("application/x-subrip")
+          .addRequestHeader("User-Agent", com.example.data.remote.moviebox.MovieBoxCrypto.WEB_USER_AGENT)
+          .addRequestHeader("Referer", "https://123moviesfree.club/")
           .setNotificationVisibility(
             DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
           )
@@ -559,6 +594,65 @@ object StreamDownloadManager {
     )
   }
 
+  fun clearThumbnailCache() {
+    runCatching { frameThumbnailCache.evictAll() }
+  }
+
+  internal fun findDuplicateTask(
+    context: Context,
+    url: String,
+    folderName: String,
+    movieId: String,
+    season: Int,
+    episode: Int,
+    qualityLabel: String,
+    isSubtitle: Boolean,
+  ): DownloadTaskInfo? {
+    val records = WorkDownloadStore.getAllRecords(context)
+    val matchWork =
+      records.firstOrNull { rec ->
+        val t = rec.task
+        val alive = t.isActive || (t.isCompleted && verifyLocalFileExists(t))
+        if (!alive) return@firstOrNull false
+        if (url.isNotBlank() && rec.url == url) return@firstOrNull true
+        if (!isSubtitle &&
+          t.folderName.equals(folderName, ignoreCase = true) &&
+          (movieId.isBlank() || t.movieId.isBlank() || t.movieId == movieId) &&
+          t.seasonNumber == season &&
+          t.episodeNumber == episode &&
+          t.qualityLabel.equals(qualityLabel, ignoreCase = true)
+        ) {
+          true
+        } else {
+          false
+        }
+      }
+    if (matchWork != null) return matchWork.task
+    if (isSubtitle) {
+      val existingSubs =
+        queryAllDownloads(context).filter {
+          it.isSubtitle && (it.isActive || (it.isCompleted && verifyLocalFileExists(it)))
+        }
+      return existingSubs.firstOrNull {
+        it.folderName.equals(folderName, ignoreCase = true) &&
+          it.seasonNumber == season &&
+          it.episodeNumber == episode
+      }
+    }
+    return null
+  }
+
+  internal fun verifyLocalFileExists(task: DownloadTaskInfo): Boolean {
+    val uriStr = task.localUri ?: return false
+    val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return false
+    if (uri.scheme == "file") {
+      val path = uri.path ?: return false
+      val f = File(path)
+      return f.exists() && f.length() > 0L
+    }
+    return true
+  }
+
   fun pauseDownload(context: Context, taskId: Long) {
     if (WorkDownloadStore.getRecord(context, taskId) != null) {
       DownloadWorker.pause(context, taskId)
@@ -567,11 +661,26 @@ object StreamDownloadManager {
 
   fun resumeDownload(context: Context, taskId: Long): Boolean {
     val rec = WorkDownloadStore.getRecord(context, taskId) ?: return false
+    WorkDownloadStore.setPausedByUser(context, taskId, false)
     WorkDownloadStore.updateProgress(
       context = context,
       taskId = taskId,
       status = DownloadManager.STATUS_PENDING,
       statusLabel = "Resuming",
+      reasonHint = null,
+    )
+    DownloadWorker.enqueueOrResume(context, rec)
+    return true
+  }
+
+  fun retryDownload(context: Context, taskId: Long): Boolean {
+    val rec = WorkDownloadStore.getRecord(context, taskId) ?: return false
+    WorkDownloadStore.setPausedByUser(context, taskId, false)
+    WorkDownloadStore.updateProgress(
+      context = context,
+      taskId = taskId,
+      status = DownloadManager.STATUS_PENDING,
+      statusLabel = "Retrying",
       reasonHint = null,
     )
     DownloadWorker.enqueueOrResume(context, rec)
@@ -590,8 +699,22 @@ object StreamDownloadManager {
     }.getOrNull()
   }
 
+  suspend fun queryAllDownloadsAsync(context: Context): List<DownloadTaskInfo> =
+    withContext(Dispatchers.IO) { queryAllDownloads(context) }
+
   fun queryAllDownloads(context: Context): List<DownloadTaskInfo> {
-    val workTasks = WorkDownloadStore.getAllTasks(context)
+    val workTasks =
+      WorkDownloadStore.getAllTasks(context).map { task ->
+        if (task.isCompleted && !verifyLocalFileExists(task)) {
+          task.copy(
+            status = DownloadManager.STATUS_FAILED,
+            statusLabel = "Missing",
+            reasonHint = "Local file missing or deleted — tap Retry",
+          )
+        } else {
+          task
+        }
+      }
     val dmTasks =
       runCatching {
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
@@ -600,7 +723,17 @@ object StreamDownloadManager {
           val items = mutableListOf<DownloadTaskInfo>()
           while (c.moveToNext()) {
             val task = parseCursorRow(context, dm, c) ?: continue
-            items.add(task)
+            val checked =
+              if (task.isCompleted && !verifyLocalFileExists(task)) {
+                task.copy(
+                  status = DownloadManager.STATUS_FAILED,
+                  statusLabel = "Missing",
+                  reasonHint = "Local file missing — re-download from title page",
+                )
+              } else {
+                task
+              }
+            items.add(checked)
           }
           items
         }

@@ -239,7 +239,7 @@ fun DownloadsScreen(
       return@LaunchedEffect
     }
     while (true) {
-      tasks = StreamDownloadManager.queryAllDownloads(context)
+      tasks = StreamDownloadManager.queryAllDownloadsAsync(context)
       delay(1200L)
     }
   }
@@ -363,9 +363,12 @@ fun DownloadsScreen(
         title = t.title,
       )
     }
-    tasks =
-      if (previewTasks != null) tasks.filterNot { it.id in ids.toSet() }
-      else StreamDownloadManager.queryAllDownloads(context)
+    if (previewTasks != null) {
+      tasks = tasks.filterNot { it.id in ids.toSet() }
+    } else {
+      tasks = tasks.filterNot { it.id in ids.toSet() }
+      scope.launch { tasks = StreamDownloadManager.queryAllDownloadsAsync(context) }
+    }
     return removedCount
   }
 
@@ -548,7 +551,7 @@ fun DownloadsScreen(
                     isScanningPhone = false
                   }
                 } else if (previewTasks == null) {
-                  tasks = StreamDownloadManager.queryAllDownloads(context)
+                  scope.launch { tasks = StreamDownloadManager.queryAllDownloadsAsync(context) }
                 }
               },
               modifier =
@@ -620,7 +623,15 @@ fun DownloadsScreen(
                 onNotify("Paused ${task.cleanDisplayTitle}")
               }
               if (previewTasks == null) {
-                tasks = StreamDownloadManager.queryAllDownloads(context)
+                scope.launch { tasks = StreamDownloadManager.queryAllDownloadsAsync(context) }
+              }
+            },
+            onRetry = {
+              if (StreamDownloadManager.retryDownload(context, task.id)) {
+                onNotify("Retrying ${task.cleanDisplayTitle}")
+                if (previewTasks == null) {
+                  scope.launch { tasks = StreamDownloadManager.queryAllDownloadsAsync(context) }
+                }
               }
             },
             onDelete = {

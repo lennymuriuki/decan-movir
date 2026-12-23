@@ -1,11 +1,13 @@
 package com.example.data.cache
 
 import android.app.ActivityManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import coil.Coil
 import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.example.DecanApplication
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -15,7 +17,8 @@ import okhttp3.OkHttpClient
 /**
  * Manages a configurable, adaptive media & artwork disk/memory cache (default 500 MB;
  * user options 100 / 250 / 500 / 1024 MB). Splits disk budget 80% image disk cache / 20% HTTP
- * cache and sizes memory cache at 15% of ActivityManager.memoryClass bounded [16 MB, 64 MB] (Fix 34).
+ * cache and sizes memory cache at 15% of ActivityManager.memoryClass bounded [16 MB, 64 MB].
+ * Avoids file-lock leaks on reinstall and respects low-RAM devices (RGB_565, no crossfade).
  */
 object MediaResourceCacheManager {
   const val DEFAULT_CACHE_BUDGET_MB = 500
@@ -27,6 +30,7 @@ object MediaResourceCacheManager {
   private const val MAX_MEMORY_CACHE_PERCENT = 0.15
 
   @Volatile private var sharedImageLoader: ImageLoader? = null
+  @Volatile private var activeHttpCache: Cache? = null
   @Volatile private var configuredBudgetMb: Int = DEFAULT_CACHE_BUDGET_MB
 
   fun computeAdaptiveDiskBudgetBytes(
@@ -50,7 +54,9 @@ object MediaResourceCacheManager {
   fun computeMemoryCacheBytes(context: Context): Long {
     val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
     val memClassMb = am?.memoryClass?.coerceAtLeast(64) ?: 128
-    return computeMemoryCacheBytesForClassMb(memClassMb)
+    val isLowRam = runCatching { am?.isLowRamDevice ?: false }.getOrDefault(false)
+    val base = computeMemoryCacheBytesForClassMb(memClassMb)
+    return if (isLowRam) minOf(base, MIN_MEMORY_CACHE_BYTES) else base
   }
 
   internal fun computeMemoryCacheBytesForClassMb(memClassMb: Int): Long {
@@ -78,14 +84,24 @@ object MediaResourceCacheManager {
         return current
       }
       val appCtx = context.applicationContext
+      // Release previous HTTP cache handle before opening a new one on the same directory
+      runCatching { current?.memoryCache?.clear() }
+      runCatching { activeHttpCache?.close() }
+      activeHttpCache = null
+
       configuredBudgetMb = normalizedMb
       val rootCacheDir = File(appCtx.cacheDir, "decan_media_cache").apply { mkdirs() }
       val totalBudget = computeAdaptiveDiskBudgetBytes(appCtx.cacheDir, normalizedMb)
       val (imageDiskBytes, httpDiskBytes) = computeDiskSplitBytes(totalBudget)
+      val lowRam = DecanApplication.isLowRamDevice(appCtx)
+
+      val httpCache = Cache(File(rootCacheDir, "http_cache"), httpDiskBytes)
+      activeHttpCache = httpCache
 
       val okHttpClient =
-        OkHttpClient.Builder()
-          .cache(Cache(File(rootCacheDir, "http_cache"), httpDiskBytes))
+        DecanApplication.sharedHttpClient
+          .newBuilder()
+          .cache(httpCache)
           .connectTimeout(10, TimeUnit.SECONDS)
           .readTimeout(15, TimeUnit.SECONDS)
           .build()
@@ -104,12 +120,27 @@ object MediaResourceCacheManager {
               .maxSizeBytes(imageDiskBytes)
               .build()
           }
-          .crossfade(true)
+          .allowRgb565(lowRam)
+          .crossfade(!lowRam)
+          .respectCacheHeaders(false)
           .build()
 
       Coil.setImageLoader(loader)
       sharedImageLoader = loader
       return loader
+    }
+  }
+
+  fun trimMemory(level: Int) {
+    runCatching {
+      val memCache = sharedImageLoader?.memoryCache ?: return
+      if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+        level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+      ) {
+        memCache.clear()
+      } else {
+        memCache.trimMemory(level)
+      }
     }
   }
 
@@ -131,9 +162,14 @@ object MediaResourceCacheManager {
 
   fun clearAllCaches(context: Context) {
     val appCtx = context.applicationContext
-    runCatching {
-      sharedImageLoader?.memoryCache?.clear()
-      sharedImageLoader?.diskCache?.clear()
+    synchronized(this) {
+      runCatching {
+        sharedImageLoader?.memoryCache?.clear()
+        sharedImageLoader?.diskCache?.clear()
+      }
+      runCatching { activeHttpCache?.close() }
+      activeHttpCache = null
+      sharedImageLoader = null
     }
     listOf(
       File(appCtx.cacheDir, "decan_media_cache"),
@@ -141,7 +177,6 @@ object MediaResourceCacheManager {
     ).forEach { dir ->
       runCatching { dir.deleteRecursively() }
     }
-    sharedImageLoader = null
     installCoilImageLoader(appCtx, configuredBudgetMb, forceReinstall = true)
   }
 

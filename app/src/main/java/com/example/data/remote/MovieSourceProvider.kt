@@ -11,7 +11,7 @@ import com.example.data.remote.moviebox.SubtitleCue
 
 /**
  * Pluggable third-party streaming/metadata source interface (Fix 16).
- * Third-party providers remain disabled by default behind BuildConfig.ENABLE_THIRD_PARTY_SOURCES.
+ * Controlled by BuildConfig.ENABLE_THIRD_PARTY_SOURCES (enabled by default).
  */
 interface MovieSourceProvider {
   val providerId: String
@@ -63,7 +63,7 @@ interface MovieSourceProvider {
   suspend fun getRecommendations(subjectId: String, page: Int = 1, perPage: Int = 12): List<Movie> =
     emptyList()
 
-  suspend fun getDetails(subjectId: String): MovieBoxRichDetail? = null
+  suspend fun getDetails(subjectId: String, detailPath: String? = null): MovieBoxRichDetail? = null
 
   suspend fun getEpisodes(subjectId: String): List<MovieBoxSeason> = emptyList()
 
@@ -79,6 +79,7 @@ interface MovieSourceProvider {
     streamId: String? = null,
     season: Int = 0,
     episode: Int = 0,
+    detailPath: String? = null,
   ): List<MovieBoxSubtitle> = emptyList()
 
   suspend fun fetchSubtitleCues(subtitleUrl: String): List<SubtitleCue> = emptyList()

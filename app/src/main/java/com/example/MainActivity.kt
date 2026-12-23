@@ -32,21 +32,23 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     AppCrashLogStore.install(applicationContext)
     val settingsRepo = AppSettingsRepository(applicationContext)
-    MediaResourceCacheManager.installCoilImageLoader(
-      context = applicationContext,
-      budgetMb = settingsRepo.settings.value.cacheBudgetMb,
-    )
-    DecanNotificationManager.ensureInitialized(applicationContext)
     consumeDeepLink(intent)
     enableEdgeToEdge()
     setContent {
       val settingsRepository = remember { settingsRepo }
       val appSettings by settingsRepository.settings.collectAsStateWithLifecycle()
+      LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+          DecanNotificationManager.ensureInitialized(applicationContext)
+        }
+      }
       LaunchedEffect(appSettings.cacheBudgetMb) {
-        MediaResourceCacheManager.installCoilImageLoader(
-          context = applicationContext,
-          budgetMb = appSettings.cacheBudgetMb,
-        )
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+          MediaResourceCacheManager.installCoilImageLoader(
+            context = applicationContext,
+            budgetMb = appSettings.cacheBudgetMb,
+          )
+        }
       }
       DecanMovieTheme(darkTheme = appSettings.themeMode == AppThemeMode.DARK) {
         DecanApp(

@@ -1146,14 +1146,16 @@ class MovieCatalogRepository(
     return cached ?: OfflineCatalogFallback.movies.firstOrNull { it.id == movieId }
   }
 
-  suspend fun getMovieBoxRichDetail(subjectId: String): MovieBoxRichDetail? {
+  suspend fun getMovieBoxRichDetail(subjectId: String, detailPath: String? = null): MovieBoxRichDetail? {
     if (!sourceProvider.isEnabled || subjectId.isBlank()) return null
     val hit = richDetailCache[subjectId]
     if (hit != null && (System.currentTimeMillis() - hit.first) < DETAIL_CACHE_TTL_MS) {
       return hit.second
     }
+    val cachedPath = detailPath?.takeIf { it.isNotBlank() }
+      ?: cache.values.firstOrNull { it.subjectId == subjectId }?.detailPath
     return runCatching {
-      sourceProvider.getDetails(subjectId)?.also { detail ->
+      sourceProvider.getDetails(subjectId, detailPath = cachedPath)?.also { detail ->
         val existing = cache[detail.movie.id]
         cache[detail.movie.id] =
           if (existing != null) mergeWithRichDetail(existing, detail.movie) else detail.movie
@@ -1202,6 +1204,7 @@ class MovieCatalogRepository(
     subjectId: String,
     season: Int = 0,
     episode: Int = 0,
+    detailPath: String? = null,
   ): List<MovieBoxSubtitle> {
     if (!sourceProvider.isEnabled || subjectId.isBlank()) return emptyList()
     val key = "${subjectId}_${season}_${episode}"
@@ -1209,8 +1212,16 @@ class MovieCatalogRepository(
     if (hit != null && (System.currentTimeMillis() - hit.first) < DETAIL_CACHE_TTL_MS) {
       return hit.second
     }
+    val resolvedPath = detailPath?.takeIf { it.isNotBlank() }
+      ?: richDetailCache[subjectId]?.second?.detailPath?.takeIf { it.isNotBlank() }
+      ?: cache.values.firstOrNull { it.subjectId == subjectId }?.detailPath
     return runCatching {
-      sourceProvider.getSubtitles(subjectId = subjectId, season = season, episode = episode).also { subs ->
+      sourceProvider.getSubtitles(
+        subjectId = subjectId,
+        season = season,
+        episode = episode,
+        detailPath = resolvedPath,
+      ).also { subs ->
         if (subs.isNotEmpty()) {
           subtitleCache[key] = System.currentTimeMillis() to subs
         }
@@ -1248,7 +1259,7 @@ class MovieCatalogRepository(
   ) = coroutineScope {
     if (subjectId.isBlank() || season <= 0 || episode <= 0) return@coroutineScope
     val streamsDef = async { runCatching { getStreams(subjectId, season, episode, detailPath) }.getOrNull() }
-    val subsDef = async { runCatching { getSubtitles(subjectId, season, episode) }.getOrDefault(emptyList()) }
+    val subsDef = async { runCatching { getSubtitles(subjectId, season, episode, detailPath) }.getOrDefault(emptyList()) }
     streamsDef.await()
     val subs = subsDef.await()
     if (preloadEnglishCues && subs.isNotEmpty()) {
@@ -1672,10 +1683,10 @@ class MovieCatalogRepository(
 
     fun createDefaultApi(): ItunesMovieApi {
       val okHttp =
-        OkHttpClient.Builder()
-          .connectTimeout(5, TimeUnit.SECONDS)
-          .readTimeout(8, TimeUnit.SECONDS)
-          .connectionPool(ConnectionPool(4, 3, TimeUnit.MINUTES))
+        com.example.DecanApplication.sharedHttpClient
+          .newBuilder()
+          .connectTimeout(6, TimeUnit.SECONDS)
+          .readTimeout(10, TimeUnit.SECONDS)
           .build()
       val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
       return Retrofit.Builder()

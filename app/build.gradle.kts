@@ -29,8 +29,8 @@ android {
     val enableThirdPartySources =
       (providers.gradleProperty("ENABLE_THIRD_PARTY_SOURCES").orNull
           ?: System.getenv("ENABLE_THIRD_PARTY_SOURCES")
-          ?: "false")
-        .toBooleanStrictOrNull() ?: false
+          ?: "true")
+        .toBooleanStrictOrNull() ?: true
     buildConfigField("boolean", "ENABLE_THIRD_PARTY_SOURCES", enableThirdPartySources.toString())
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

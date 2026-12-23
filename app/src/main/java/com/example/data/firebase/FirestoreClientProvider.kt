@@ -26,9 +26,12 @@ object FirestoreClientProvider {
       synchronized(this) {
         if (!configured) {
           runCatching {
+            val maxCacheBytes =
+              if (com.example.DecanApplication.isLowRamDevice(appContext)) 25L * 1024L * 1024L
+              else 50L * 1024L * 1024L
             val cacheSettings =
               PersistentCacheSettings.newBuilder()
-                .setSizeBytes(FirebaseFirestoreSettings.CACHE_SIZE_UNLIMITED)
+                .setSizeBytes(maxCacheBytes)
                 .build()
             db.firestoreSettings =
               FirebaseFirestoreSettings.Builder()

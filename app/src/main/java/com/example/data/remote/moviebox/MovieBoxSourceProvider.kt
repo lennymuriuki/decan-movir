@@ -71,8 +71,8 @@ class MovieBoxSourceProvider(
   override suspend fun getRecommendations(subjectId: String, page: Int, perPage: Int): List<Movie> =
     if (!isEnabled) emptyList() else engine.getRecommendations(subjectId = subjectId, page = page, perPage = perPage)
 
-  override suspend fun getDetails(subjectId: String): MovieBoxRichDetail? =
-    if (!isEnabled) null else engine.getDetails(subjectId)
+  override suspend fun getDetails(subjectId: String, detailPath: String?): MovieBoxRichDetail? =
+    if (!isEnabled) null else engine.getDetails(subjectId = subjectId, detailPathOverride = detailPath)
 
   override suspend fun getEpisodes(subjectId: String): List<MovieBoxSeason> =
     if (!isEnabled) emptyList() else engine.getEpisodes(subjectId)
@@ -91,9 +91,10 @@ class MovieBoxSourceProvider(
     streamId: String?,
     season: Int,
     episode: Int,
+    detailPath: String?,
   ): List<MovieBoxSubtitle> =
     if (!isEnabled) emptyList()
-    else engine.getSubtitles(subjectId = subjectId, streamId = streamId, season = season, episode = episode)
+    else engine.getSubtitles(subjectId = subjectId, streamId = streamId, season = season, episode = episode, detailPath = detailPath)
 
   override suspend fun fetchSubtitleCues(subtitleUrl: String): List<SubtitleCue> =
     engine.fetchSubtitleCues(subtitleUrl)

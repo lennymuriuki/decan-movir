@@ -30,10 +30,10 @@ data class AnimeGenreOption(
 
 class JikanTvMazeService(
   private val client: OkHttpClient =
-    OkHttpClient.Builder()
+    com.example.DecanApplication.sharedHttpClient
+      .newBuilder()
       .connectTimeout(8, TimeUnit.SECONDS)
       .readTimeout(14, TimeUnit.SECONDS)
-      .connectionPool(ConnectionPool(4, 3, TimeUnit.MINUTES))
       .build(),
 ) {
 

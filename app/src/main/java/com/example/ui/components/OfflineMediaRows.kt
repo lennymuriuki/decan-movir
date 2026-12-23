@@ -254,6 +254,7 @@ fun ActiveDownloadingRow(
   onLongPress: () -> Unit,
   onPauseOrResume: () -> Unit,
   onDelete: () -> Unit,
+  onRetry: (() -> Unit)? = null,
 ) {
   var menuExpanded by remember { mutableStateOf(false) }
   val isPaused = task.status == DownloadManager.STATUS_PAUSED
@@ -443,16 +444,31 @@ fun ActiveDownloadingRow(
           }
         }
       } else {
-        IconButton(
-          onClick = onDelete,
-          modifier = Modifier.minimumInteractiveComponentSize().testTag("delete_download_${task.id}"),
-        ) {
-          Icon(
-            imageVector = Icons.Filled.Close,
-            contentDescription = "Remove download",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
-          )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          if (task.isWorkManaged && task.isFailed && onRetry != null) {
+            IconButton(
+              onClick = onRetry,
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("retry_download_${task.id}"),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Replay,
+                contentDescription = "Retry download",
+                tint = MintAccent,
+                modifier = Modifier.size(20.dp),
+              )
+            }
+          }
+          IconButton(
+            onClick = onDelete,
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("delete_download_${task.id}"),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Close,
+              contentDescription = "Remove download",
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(18.dp),
+            )
+          }
         }
       }
     }

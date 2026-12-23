@@ -65,11 +65,14 @@ object DecanNotificationManager {
 
   private val notificationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val bitmapClient: OkHttpClient by lazy {
-    OkHttpClient.Builder()
+    com.example.DecanApplication.sharedHttpClient
+      .newBuilder()
       .connectTimeout(4, TimeUnit.SECONDS)
       .readTimeout(4, TimeUnit.SECONDS)
       .build()
   }
+  private const val MAX_NOTIF_IMAGE_BYTES = 2 * 1024 * 1024
+  private const val MAX_NOTIF_IMAGE_DIM_PX = 720
 
   private val _notifications = MutableStateFlow<List<InAppNotification>>(emptyList())
   val notifications: StateFlow<List<InAppNotification>> = _notifications.asStateFlow()
@@ -290,7 +293,7 @@ object DecanNotificationManager {
 
       val builder =
         NotificationCompat.Builder(appCtx, channelId)
-          .setSmallIcon(R.mipmap.ic_launcher)
+          .setSmallIcon(R.drawable.ic_stat_decan)
           .setLargeIcon(posterBmp ?: appLogoBmp)
           .setContentTitle(title)
           .setContentText(body)
@@ -340,8 +343,35 @@ object DecanNotificationManager {
           .build()
       bitmapClient.newCall(req).execute().use { resp ->
         if (!resp.isSuccessful) return@use null
-        val bytes = resp.body?.bytes() ?: return@use null
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val contentLen = resp.body?.contentLength() ?: -1L
+        if (contentLen > MAX_NOTIF_IMAGE_BYTES) return@use null
+        val stream = resp.body?.byteStream() ?: return@use null
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+          val n = stream.read(buf)
+          if (n <= 0) break
+          total += n
+          if (total > MAX_NOTIF_IMAGE_BYTES) return@use null
+          out.write(buf, 0, n)
+        }
+        val bytes = out.toByteArray()
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sampleSize = 1
+        while (
+          bounds.outWidth / sampleSize > MAX_NOTIF_IMAGE_DIM_PX ||
+          bounds.outHeight / sampleSize > MAX_NOTIF_IMAGE_DIM_PX
+        ) {
+          sampleSize *= 2
+        }
+        val decodeOpts =
+          BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.RGB_565
+          }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
       }
     }.getOrNull()
 

@@ -431,7 +431,9 @@ fun VerticalDramaPlayerScreen(
     val streamsDef = scope.async {
       catalogRepository.getStreams(sid, ep.season, ep.episode, currentM?.detailPath)
     }
-    val subsDef = scope.async { catalogRepository.getSubtitles(sid, ep.season, ep.episode) }
+    val subsDef = scope.async {
+      catalogRepository.getSubtitles(sid, ep.season, ep.episode, detailPath = currentM?.detailPath)
+    }
     val resolvedStreams = streamsDef.await()
     val resolvedSubs = subsDef.await()
     streams = resolvedStreams
@@ -518,15 +520,13 @@ fun VerticalDramaPlayerScreen(
     isBuffering = true
     playerError = null
 
-    val httpFactory =
-      DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).apply {
-        if (playbackHeaders.isNotEmpty()) setDefaultRequestProperties(playbackHeaders)
-      }
-    val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
     val player =
-      ExoPlayer.Builder(context)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-        .build()
+      com.example.ui.player.PlayerFactoryHelper.buildResilientExoPlayer(
+        context = context,
+        headers = playbackHeaders,
+        cookie = activeStream?.cookie,
+        handleAudioFocus = true,
+      )
 
     player.volume = if (isMuted) 0f else volume
     player.playbackParameters = PlaybackParameters(playbackSpeed)
@@ -582,7 +582,23 @@ fun VerticalDramaPlayerScreen(
         override fun onPlayerError(error: PlaybackException) {
           isBuffering = false
           isPlaying = false
-          playerError = "Playback interrupted. Tap Retry or swipe to another episode."
+          val info =
+            com.example.ui.player.PlayerFactoryHelper.classifyAndLogPlaybackError(
+              "VerticalDramaPlayer",
+              error,
+            )
+          val failingUrl = activeStream?.url
+          val nextAlt =
+            if (!failingUrl.isNullOrBlank()) {
+              streams.firstOrNull { it.isPlayableDirect && it.url != failingUrl }
+                ?: streams.firstOrNull { it.url != failingUrl }
+            } else null
+          if (nextAlt != null) {
+            streams = streams.filterNot { it.url == failingUrl }
+            activeStream = nextAlt
+            return
+          }
+          playerError = info.userMessage
           controlsVisible = true
         }
       }

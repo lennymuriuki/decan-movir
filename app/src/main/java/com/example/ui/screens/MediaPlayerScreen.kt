@@ -225,6 +225,12 @@ fun MediaPlayerScreen(
   }
 
   var activeStream by remember { mutableStateOf<MovieBoxStream?>(null) }
+  var failedStreamUrls by remember(activeMovieId, selectedSeason, selectedEpisode) {
+    mutableStateOf<Set<String>>(emptySet())
+  }
+  var didForceRefreshStreams by remember(activeMovieId, selectedSeason, selectedEpisode) {
+    mutableStateOf(false)
+  }
   var activeSubtitle by remember { mutableStateOf<MovieBoxSubtitle?>(null) }
   var subtitleCues by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
   var offlineSubTracks by remember(activeLocalPlayUri) {
@@ -240,6 +246,8 @@ fun MediaPlayerScreen(
   var isLoadingMedia by remember { mutableStateOf(localPlayUri.isNullOrBlank()) }
 
   val isInPipMode = rememberIsInPictureInPictureMode()
+  val latestIsInPip by androidx.compose.runtime.rememberUpdatedState(isInPipMode)
+  val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
   val pipSupported = remember(context) { PipSupport.isPipSupported(context) }
   var videoSurfaceRect by remember { mutableStateOf<Rect?>(null) }
 
@@ -393,8 +401,23 @@ fun MediaPlayerScreen(
     }
   }
 
-  DisposableEffect(Unit) {
+  DisposableEffect(lifecycleOwner) {
+    val observer =
+      androidx.lifecycle.LifecycleEventObserver { _, event ->
+        if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE ||
+          event == androidx.lifecycle.Lifecycle.Event.ON_STOP
+        ) {
+          if (!latestIsInPip) {
+            runCatching { exoPlayer?.pause() }
+          }
+          if (currentPositionMs > 2_000L) {
+            persistWatchProgress(currentPositionMs, durationMs)
+          }
+        }
+      }
+    lifecycleOwner.lifecycle.addObserver(observer)
     onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
       if (currentPositionMs > 2_000L || (durationMs > 0L && currentPositionMs >= durationMs)) {
         persistWatchProgress(currentPositionMs, durationMs)
       }
@@ -430,12 +453,25 @@ fun MediaPlayerScreen(
     }
   }
 
-  suspend fun resolveEpisodeOrMovieStreams(sid: String, se: Int, ep: Int, detailPath: String?) {
+  suspend fun resolveEpisodeOrMovieStreams(
+    sid: String,
+    se: Int,
+    ep: Int,
+    detailPath: String?,
+    forceRefresh: Boolean = false,
+  ) {
     if (sid.isBlank()) return
     isLoadingMedia = true
     playerError = null
-    val streamsDef = scope.async { catalogRepository.getStreams(sid, se, ep, detailPath) }
-    val subsDef = scope.async { catalogRepository.getSubtitles(sid, se, ep) }
+    if (forceRefresh) {
+      failedStreamUrls = emptySet()
+    }
+    val streamsDef = scope.async {
+      catalogRepository.getStreams(sid, se, ep, detailPath, forceRefresh = forceRefresh)
+    }
+    val subsDef = scope.async {
+      catalogRepository.getSubtitles(sid, se, ep, detailPath = detailPath)
+    }
     val resolvedStreams = streamsDef.await()
     val resolvedSubs = subsDef.await()
     streams = resolvedStreams
@@ -457,7 +493,7 @@ fun MediaPlayerScreen(
   LaunchedEffect(activeMovieId, activeLocalPlayUri) {
     val currentLocalUri = activeLocalPlayUri
     if (!currentLocalUri.isNullOrBlank()) {
-      val allDownloads = StreamDownloadManager.queryAllDownloads(context)
+      val allDownloads = StreamDownloadManager.queryAllDownloadsAsync(context)
       val matchedTask =
         allDownloads.firstOrNull { it.localUri == currentLocalUri }
       offlineTaskMeta = matchedTask
@@ -890,15 +926,14 @@ fun MediaPlayerScreen(
     bufferedFraction = 0f
     playerError = null
 
-    val httpFactory =
-      DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).apply {
-        if (playbackHeaders.isNotEmpty()) setDefaultRequestProperties(playbackHeaders)
-      }
-    val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+    val activeCookie = if (!activeLocalPlayUri.isNullOrBlank()) null else activeStream?.cookie
     val player =
-      ExoPlayer.Builder(context)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-        .build()
+      com.example.ui.player.PlayerFactoryHelper.buildResilientExoPlayer(
+        context = context,
+        headers = playbackHeaders,
+        cookie = activeCookie,
+        handleAudioFocus = true,
+      )
 
     player.volume = if (isMuted) 0f else volume
     player.playbackParameters = PlaybackParameters(playbackSpeed)
@@ -959,7 +994,38 @@ fun MediaPlayerScreen(
         override fun onPlayerError(error: PlaybackException) {
           isBuffering = false
           isPlaying = false
-          playerError = "Playback unavailable on this stream. Try switching quality."
+          val info =
+            com.example.ui.player.PlayerFactoryHelper.classifyAndLogPlaybackError(
+              "MediaPlayer",
+              error,
+            )
+          val failingUrl = activeStream?.url
+          if (activeLocalPlayUri.isNullOrBlank() && !failingUrl.isNullOrBlank()) {
+            val updatedFailed = failedStreamUrls + failingUrl
+            failedStreamUrls = updatedFailed
+            val nextCandidate =
+              streams.firstOrNull { it.isPlayableDirect && it.url !in updatedFailed }
+                ?: streams.firstOrNull { it.url !in updatedFailed }
+            if (nextCandidate != null) {
+              activeStream = nextCandidate
+              return
+            }
+            val sid = movie?.subjectId.orEmpty()
+            if (!didForceRefreshStreams && sid.isNotBlank()) {
+              didForceRefreshStreams = true
+              scope.launch {
+                resolveEpisodeOrMovieStreams(
+                  sid = sid,
+                  se = selectedSeason,
+                  ep = selectedEpisode,
+                  detailPath = movie?.detailPath,
+                  forceRefresh = true,
+                )
+              }
+              return
+            }
+          }
+          playerError = info.userMessage
           controlsVisible = true
         }
       }

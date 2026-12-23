@@ -128,7 +128,9 @@ fun MovieDetailScreen(
   suspend fun loadStreamsAndSubs(subjectId: String, se: Int, ep: Int, detailPath: String?) {
     if (subjectId.isBlank()) return
     val streamsDeferred = scope.async { catalogRepository.getStreams(subjectId, se, ep, detailPath) }
-    val subsDeferred = scope.async { catalogRepository.getSubtitles(subjectId, se, ep) }
+    val subsDeferred = scope.async {
+      catalogRepository.getSubtitles(subjectId, se, ep, detailPath = detailPath)
+    }
     streams = streamsDeferred.await()
     subtitles = subsDeferred.await()
   }

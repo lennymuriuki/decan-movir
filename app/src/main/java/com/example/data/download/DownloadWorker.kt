@@ -93,16 +93,28 @@ class DownloadWorker(
           Request.Builder()
             .url(url)
             .get()
-            .header("User-Agent", "DecanMovie-Android")
+            .header("User-Agent", com.example.data.remote.moviebox.MovieBoxCrypto.WEB_USER_AGENT)
+        var hasUa = false
         if (headersJson.isNotBlank()) {
           runCatching {
             val obj = JSONObject(headersJson)
             val keys = obj.keys()
             while (keys.hasNext()) {
               val k = keys.next()
-              reqBuilder.header(k, obj.optString(k))
+              val v = obj.optString(k)
+              if (k.equals("User-Agent", ignoreCase = true)) {
+                if (v.isNotBlank() && !v.equals("Mozilla/5.0", ignoreCase = true)) {
+                  reqBuilder.header("User-Agent", v)
+                  hasUa = true
+                }
+              } else if (v.isNotBlank()) {
+                reqBuilder.header(k, v)
+              }
             }
           }
+        }
+        if (!hasUa) {
+          reqBuilder.header("User-Agent", com.example.data.remote.moviebox.MovieBoxCrypto.WEB_USER_AGENT)
         }
         if (cookie.isNotBlank()) {
           reqBuilder.header("Cookie", cookie)
@@ -129,6 +141,23 @@ class DownloadWorker(
             return@withContext if (retryable) Result.retry() else Result.failure()
           }
 
+          val contentTypeHeader = resp.header("Content-Type")
+          if (isInvalidMediaContentType(contentTypeHeader, mimeType)) {
+            WorkDownloadStore.updateProgress(
+              applicationContext,
+              taskId,
+              status = DownloadManager.STATUS_FAILED,
+              statusLabel = "Failed",
+              reasonHint = "Stream returned an invalid page instead of media. Refresh and retry.",
+            )
+            com.example.util.AppCrashLogStore.record(
+              tag = "DownloadWorker",
+              level = "WARN",
+              message = "Rejected non-media Content-Type=$contentTypeHeader for task=$taskId",
+            )
+            return@withContext Result.failure()
+          }
+
           val isAppend = resp.code == 206 && existingBytes > 0L
           if (!isAppend && existingBytes > 0L) {
             existingBytes = 0L
@@ -138,7 +167,26 @@ class DownloadWorker(
           val body = resp.body ?: return@withContext Result.retry()
           val contentLen = body.contentLength()
           val totalBytes =
-            if (contentLen > 0L) existingBytes + contentLen else -1L
+            parseTotalBytesFromHeaders(
+              contentRangeHeader = resp.header("Content-Range"),
+              contentLength = contentLen,
+              existingBytes = existingBytes,
+            )
+
+          // Verify available storage space before writing large files
+          val remainingNeeded =
+            if (totalBytes > 0L) (totalBytes - existingBytes).coerceAtLeast(0L) else 0L
+          val freeTmpBytes = runCatching { workDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
+          if (remainingNeeded > 0L && freeTmpBytes < remainingNeeded + MIN_FREE_BUFFER_BYTES) {
+            WorkDownloadStore.updateProgress(
+              applicationContext,
+              taskId,
+              status = DownloadManager.STATUS_FAILED,
+              statusLabel = "Failed",
+              reasonHint = "Not enough storage space for this download",
+            )
+            return@withContext Result.failure()
+          }
 
           var downloaded = existingBytes
           var lastReportMs = 0L
@@ -148,16 +196,17 @@ class DownloadWorker(
             FileOutputStream(partFile, isAppend).use { out ->
               while (true) {
                 if (isStopped) {
+                  val pausedByUser = WorkDownloadStore.isPausedByUser(applicationContext, taskId)
                   WorkDownloadStore.updateProgress(
                     applicationContext,
                     taskId,
                     status = DownloadManager.STATUS_PAUSED,
-                    statusLabel = "Paused",
-                    reasonHint = "Paused by user",
+                    statusLabel = if (pausedByUser) "Paused" else "Waiting",
+                    reasonHint = if (pausedByUser) "Paused by user" else "Resuming when conditions allow",
                     bytesDownloaded = downloaded,
                     totalBytes = totalBytes,
                   )
-                  return@withContext Result.failure()
+                  return@withContext if (pausedByUser) Result.failure() else Result.retry()
                 }
                 val read = input.read(buf)
                 if (read <= 0) break
@@ -186,6 +235,17 @@ class DownloadWorker(
             }
           }
 
+          if (downloaded <= 0L || !partFile.exists() || partFile.length() <= 0L) {
+            WorkDownloadStore.updateProgress(
+              applicationContext,
+              taskId,
+              status = DownloadManager.STATUS_FAILED,
+              statusLabel = "Failed",
+              reasonHint = "Downloaded file was empty. Tap Retry.",
+            )
+            return@withContext Result.failure()
+          }
+
           val finalUri =
             persistCompletedFile(
               context = applicationContext,
@@ -209,16 +269,23 @@ class DownloadWorker(
           Result.success(workDataOf(KEY_OUTPUT_URI to finalUri.toString()))
         }
       } catch (e: CancellationException) {
+        val pausedByUser = WorkDownloadStore.isPausedByUser(applicationContext, taskId)
         WorkDownloadStore.updateProgress(
           applicationContext,
           taskId,
           status = DownloadManager.STATUS_PAUSED,
-          statusLabel = "Paused",
-          reasonHint = "Paused",
+          statusLabel = if (pausedByUser) "Paused" else "Waiting",
+          reasonHint = if (pausedByUser) "Paused by user" else "Interrupted — will resume",
           bytesDownloaded = if (partFile.exists()) partFile.length() else existingBytes,
         )
         throw e
       } catch (e: Exception) {
+        com.example.util.AppCrashLogStore.recordThrowable(
+          tag = "DownloadWorker",
+          throwable = e,
+          contextMessage = "task=$taskId bytes=${if (partFile.exists()) partFile.length() else existingBytes}",
+          level = "WARN",
+        )
         WorkDownloadStore.updateProgress(
           applicationContext,
           taskId,
@@ -235,7 +302,7 @@ class DownloadWorker(
     val notificationId = 7100 + (taskId and 0xFF).toInt()
     val notif =
       NotificationCompat.Builder(applicationContext, DecanNotificationManager.CHANNEL_DOWNLOADS)
-        .setSmallIcon(R.mipmap.ic_launcher)
+        .setSmallIcon(R.drawable.ic_stat_decan)
         .setContentTitle(title)
         .setContentText(if (progressPct > 0) "Downloading $progressPct%" else "Preparing download…")
         .setOngoing(true)
@@ -263,7 +330,7 @@ class DownloadWorker(
       val root = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
       val target = File(root, relativePath)
       target.parentFile?.mkdirs()
-      partFile.copyTo(target, overwrite = true)
+      atomicCopyFile(partFile, target)
       return Uri.fromFile(target)
     }
 
@@ -312,8 +379,26 @@ class DownloadWorker(
       )
     val destFile = File(baseDir, relativePath)
     destFile.parentFile?.mkdirs()
-    partFile.copyTo(destFile, overwrite = true)
+    atomicCopyFile(partFile, destFile)
     return Uri.fromFile(destFile)
+  }
+
+  private fun atomicCopyFile(src: File, dest: File) {
+    val free = runCatching { dest.parentFile?.usableSpace ?: Long.MAX_VALUE }.getOrDefault(Long.MAX_VALUE)
+    if (free < src.length() + MIN_FREE_BUFFER_BYTES) {
+      throw IllegalStateException("Not enough storage space to save completed file")
+    }
+    val tmp = File(dest.parentFile, ".${dest.name}.tmp")
+    src.copyTo(tmp, overwrite = true)
+    if (tmp.length() <= 0L) {
+      tmp.delete()
+      throw IllegalStateException("Copied download file was empty")
+    }
+    if (dest.exists()) dest.delete()
+    if (!tmp.renameTo(dest)) {
+      tmp.copyTo(dest, overwrite = true)
+      tmp.delete()
+    }
   }
 
   private fun isDeviceRoaming(context: Context): Boolean {
@@ -340,13 +425,46 @@ class DownloadWorker(
     const val KEY_COOKIE = "cookie"
     const val KEY_OUTPUT_URI = "output_uri"
 
+    private const val MIN_FREE_BUFFER_BYTES = 16L * 1024L * 1024L
+    private val CONTENT_RANGE_REGEX = Regex("""bytes\s+\d+-\d+/(\d+)""", RegexOption.IGNORE_CASE)
+
     private val downloadClient: OkHttpClient by lazy {
-      OkHttpClient.Builder()
+      com.example.DecanApplication.sharedHttpClient
+        .newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .followRedirects(true)
         .retryOnConnectionFailure(true)
         .build()
+    }
+
+    internal fun parseTotalBytesFromHeaders(
+      contentRangeHeader: String?,
+      contentLength: Long,
+      existingBytes: Long,
+    ): Long {
+      if (!contentRangeHeader.isNullOrBlank()) {
+        val m = CONTENT_RANGE_REGEX.find(contentRangeHeader)
+        val total = m?.groupValues?.getOrNull(1)?.toLongOrNull()
+        if (total != null && total > 0L) return total
+      }
+      return if (contentLength > 0L) existingBytes + contentLength else -1L
+    }
+
+    internal fun isInvalidMediaContentType(
+      contentTypeHeader: String?,
+      expectedMimeType: String = "video/mp4",
+    ): Boolean {
+      if (contentTypeHeader.isNullOrBlank()) return false
+      val lower = contentTypeHeader.lowercase(Locale.US)
+      if (expectedMimeType.startsWith("video/", ignoreCase = true)) {
+        return lower.contains("text/html") ||
+          lower.contains("application/json") ||
+          lower.contains("text/plain") ||
+          lower.contains("application/xml") ||
+          lower.contains("text/xml")
+      }
+      return false
     }
 
     internal fun buildWorkConstraints(allowMetered: Boolean, allowRoaming: Boolean): Constraints {
@@ -398,6 +516,7 @@ class DownloadWorker(
 
     fun pause(context: Context, taskId: Long) {
       val appCtx = context.applicationContext
+      WorkDownloadStore.setPausedByUser(appCtx, taskId, true)
       WorkManager.getInstance(appCtx).cancelUniqueWork(uniqueWorkName(taskId))
       WorkDownloadStore.updateProgress(
         appCtx,
@@ -436,7 +555,24 @@ object WorkDownloadStore {
   private const val PREFS_NAME = "decan_work_downloads_store"
   private const val KEY_ITEMS = "items_json"
   private const val KEY_NEXT_ID = "next_id"
+  private const val KEY_USER_PAUSED = "user_paused_ids"
   private val lock = Any()
+
+  fun setPausedByUser(context: Context, taskId: Long, paused: Boolean) {
+    synchronized(lock) {
+      val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      val current = prefs.getStringSet(KEY_USER_PAUSED, emptySet())?.toMutableSet() ?: mutableSetOf()
+      val key = taskId.toString()
+      if (paused) current.add(key) else current.remove(key)
+      prefs.edit().putStringSet(KEY_USER_PAUSED, current).apply()
+    }
+  }
+
+  fun isPausedByUser(context: Context, taskId: Long): Boolean =
+    synchronized(lock) {
+      val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      prefs.getStringSet(KEY_USER_PAUSED, emptySet())?.contains(taskId.toString()) == true
+    }
 
   fun nextTaskId(context: Context): Long =
     synchronized(lock) {
@@ -458,6 +594,9 @@ object WorkDownloadStore {
 
   fun getRecord(context: Context, taskId: Long): WorkDownloadRecord? =
     synchronized(lock) { readAllMap(context)[taskId] }
+
+  fun getAllRecords(context: Context): List<WorkDownloadRecord> =
+    synchronized(lock) { readAllMap(context).values.toList() }
 
   fun getAllTasks(context: Context): List<DownloadTaskInfo> =
     synchronized(lock) { readAllMap(context).values.map { it.task }.sortedByDescending { it.id } }

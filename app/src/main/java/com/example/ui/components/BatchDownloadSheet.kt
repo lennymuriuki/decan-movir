@@ -176,8 +176,9 @@ fun BatchDownloadSheet(
           )
         }
         val subsDef = async {
-          if (resolvedSubtitles.isEmpty()) catalogRepository.getSubtitles(sid, se, ep)
-          else resolvedSubtitles
+          if (resolvedSubtitles.isEmpty()) {
+            catalogRepository.getSubtitles(sid, se, ep, detailPath = resolvedMovie.detailPath)
+          } else resolvedSubtitles
         }
         val fetchedStreams = streamsDef.await()
         if (fetchedStreams.isNotEmpty()) {
@@ -631,7 +632,12 @@ fun BatchDownloadSheet(
                       }
                       val subsDef = async {
                         if (includeSubtitles) {
-                          catalogRepository.getSubtitles(resolvedMovie.subjectId, selectedSeason, ep)
+                          catalogRepository.getSubtitles(
+                            subjectId = resolvedMovie.subjectId,
+                            season = selectedSeason,
+                            episode = ep,
+                            detailPath = resolvedMovie.detailPath,
+                          )
                         } else emptyList()
                       }
                       val epStreams = streamsDef.await().filter { it.isPlayableDirect }

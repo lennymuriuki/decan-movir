@@ -25,16 +25,10 @@ data class TmdbRichDetail(
 
 class TmdbService(
   private val client: OkHttpClient =
-    OkHttpClient.Builder()
-      .dispatcher(
-        Dispatcher().apply {
-          maxRequests = 48
-          maxRequestsPerHost = 12
-        }
-      )
-      .connectTimeout(5, TimeUnit.SECONDS)
-      .readTimeout(9, TimeUnit.SECONDS)
-      .connectionPool(ConnectionPool(8, 3, TimeUnit.MINUTES))
+    com.example.DecanApplication.sharedHttpClient
+      .newBuilder()
+      .connectTimeout(6, TimeUnit.SECONDS)
+      .readTimeout(10, TimeUnit.SECONDS)
       .build(),
   private val tokenProvider: () -> String = { BuildConfig.TMDB_ACCESS_TOKEN },
   private val proxyBaseUrlProvider: () -> String = { BuildConfig.TMDB_PROXY_BASE_URL },
