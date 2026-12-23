@@ -81,7 +81,7 @@ fun AuthScreen(
 
   Box(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
     Image(
-      painter = painterResource(id = R.drawable.img_cinema_auth_backdrop),
+      painter = painterResource(id = R.drawable.img_xmas_festive_banner),
       contentDescription = null,
       contentScale = ContentScale.Crop,
       modifier = Modifier.fillMaxSize(),
@@ -94,9 +94,9 @@ fun AuthScreen(
             Brush.verticalGradient(
               colors =
                 listOf(
-                  MaterialTheme.colorScheme.background.copy(alpha = 0.45f),
-                  MaterialTheme.colorScheme.background.copy(alpha = 0.80f),
-                  MaterialTheme.colorScheme.background.copy(alpha = 0.98f),
+                  MaterialTheme.colorScheme.background.copy(alpha = 0.40f),
+                  MaterialTheme.colorScheme.background.copy(alpha = 0.78f),
+                  MaterialTheme.colorScheme.background.copy(alpha = 0.97f),
                 )
             )
           )
@@ -107,7 +107,7 @@ fun AuthScreen(
         Modifier.fillMaxSize()
           .verticalScroll(rememberScrollState())
           .windowInsetsPadding(WindowInsets.safeDrawing)
-          .padding(horizontal = 24.dp, vertical = 28.dp)
+          .padding(horizontal = 24.dp, vertical = 24.dp)
           .widthIn(max = 520.dp)
           .align(Alignment.Center),
       verticalArrangement = Arrangement.SpaceBetween,
@@ -122,20 +122,12 @@ fun AuthScreen(
           horizontalArrangement = Arrangement.spacedBy(12.dp),
           modifier = Modifier.weight(1f),
         ) {
-          Surface(
-            color = MaterialTheme.colorScheme.primaryContainer,
-            shape = CircleShape,
-            modifier = Modifier.size(44.dp),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector = Icons.Filled.LocalMovies,
-                contentDescription = stringResource(R.string.app_name),
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp),
-              )
-            }
-          }
+          Image(
+            painter = painterResource(id = R.drawable.img_decan_launcher),
+            contentDescription = stringResource(R.string.app_name),
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(46.dp).clip(CircleShape),
+          )
           Column {
             Text(
               text = stringResource(R.string.app_name),
@@ -159,9 +151,47 @@ fun AuthScreen(
       }
 
       Column(
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Card(
+          colors =
+            CardDefaults.cardColors(
+              containerColor = Color(0xFF142922).copy(alpha = 0.88f),
+            ),
+          border = BorderStroke(1.dp, Color(0xFFE5A93C).copy(alpha = 0.45f)),
+          shape = MaterialTheme.shapes.large,
+          modifier = Modifier.fillMaxWidth().testTag("auth_festive_banner"),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Image(
+              painter = painterResource(id = R.drawable.img_xmas_festive_banner),
+              contentDescription = "Merry Christmas and Happy New Year cinema celebration",
+              contentScale = ContentScale.Crop,
+              modifier = Modifier.size(width = 84.dp, height = 54.dp).clip(MaterialTheme.shapes.medium),
+            )
+            Column(
+              modifier = Modifier.weight(1f),
+              verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+              Text(
+                text = "Merry Christmas & Happy New Year",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = Color(0xFFFFD670),
+              )
+              Text(
+                text = "Wishing you cozy movie nights, festive premieres & seamless offline playback.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.88f),
+              )
+            }
+          }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text(
             text = "Cinema, Curated\nFor Every Mood.",
             style = MaterialTheme.typography.displayLarge,
@@ -226,7 +256,7 @@ fun AuthScreen(
             onClick = onSkipSignIn,
             shape = MaterialTheme.shapes.large,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth().height(52.dp).testTag("skip_sign_in_button"),
+            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("skip_sign_in_button"),
           ) {
             Text(
               text = stringResource(R.string.skip_sign_in),
@@ -241,7 +271,7 @@ fun AuthScreen(
           }
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(2.dp))
 
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -271,9 +301,15 @@ fun AuthScreen(
               )
             },
             shape = MaterialTheme.shapes.medium,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            border = BorderStroke(1.dp, Color(0xFF25D366).copy(alpha = 0.65f)),
             modifier = Modifier.weight(1f).testTag("auth_link_whatsapp"),
           ) {
+            Image(
+              painter = painterResource(id = R.drawable.ic_whatsapp),
+              contentDescription = "WhatsApp Group",
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
               text = "WhatsApp Group",
               style = MaterialTheme.typography.labelMedium,

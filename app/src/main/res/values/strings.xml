@@ -5,10 +5,10 @@
     <string name="sign_in_google">Sign in with Google</string>
     <string name="skip_sign_in">Skip &amp; Continue as Guest</string>
     <string name="sign_out">Sign out</string>
-    <string name="nav_discover">Discover</string>
+    <string name="nav_discover">Home</string>
     <string name="nav_search">Search</string>
     <string name="nav_downloads">Downloads</string>
-    <string name="nav_library">Watchlist</string>
+    <string name="nav_library">Me</string>
     <string name="nav_settings">Settings</string>
     <string name="offline_catalog_notice">Offline catalog mode — check connection and retry for live releases</string>
     <string name="retry">Retry</string>

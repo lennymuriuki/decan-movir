@@ -38,12 +38,6 @@ class DesktopAppStorage(
     persistSettings(updated)
   }
 
-  fun shouldAutoCheckUpdates(nowMs: Long = System.currentTimeMillis()): Boolean {
-    val s = _settings.value
-    if (!s.autoCheckUpdates) return false
-    return (nowMs - s.lastUpdateCheckMs) >= UPDATE_CHECK_COOLDOWN_MS
-  }
-
   fun toggleWatchlist(movie: Movie): Boolean {
     val existing = _watchlist.value.firstOrNull { it.movie.id == movie.id }
     val nextList =
@@ -155,21 +149,10 @@ class DesktopAppStorage(
 
   private fun loadSettingsFromDisk(): DesktopSettings {
     val defaultDir = WindowsAppPaths.defaultDownloadsDirectory().absolutePath
-    val fallback =
-      DesktopSettings(
-        downloadDirectory = defaultDir,
-        preferPortableUpdates = WindowsAppPaths.isPortableExecution(),
-      )
+    val fallback = DesktopSettings(downloadDirectory = defaultDir)
     if (!settingsFile.exists()) return fallback
     return runCatching {
       val obj = JSONObject(settingsFile.readText(Charsets.UTF_8))
-      val rawRepo = obj.optString("githubRepo", "lennymuriuki/decan-movir")
-      val cleanRepo =
-        if (rawRepo.equals("lennymuriuki4/decan-movir", ignoreCase = true) || rawRepo.isBlank()) {
-          "lennymuriuki/decan-movir"
-        } else {
-          rawRepo
-        }
       DesktopSettings(
         downloadDirectory = obj.optString("downloadDirectory", defaultDir).ifBlank { defaultDir },
         preferredQuality = obj.optInt("preferredQuality", 1080),
@@ -177,17 +160,10 @@ class DesktopAppStorage(
         autoPlayNextEpisode = obj.optBoolean("autoPlayNextEpisode", true),
         autoLoadSubtitles = obj.optBoolean("autoLoadSubtitles", true),
         includeSubtitlesInDownloads = obj.optBoolean("includeSubtitlesInDownloads", true),
-        autoCheckUpdates = obj.optBoolean("autoCheckUpdates", true),
-        lastUpdateCheckMs = obj.optLong("lastUpdateCheckMs", 0L),
-        dismissedReleaseTag = obj.optString("dismissedReleaseTag", ""),
-        cachedReleaseJson = obj.optString("cachedReleaseJson", ""),
-        githubRepo = cleanRepo,
         minimizeToTrayOnClose = obj.optBoolean("minimizeToTrayOnClose", false),
         launchAtStartup = obj.optBoolean("launchAtStartup", false),
         enableDesktopNotifications = obj.optBoolean("enableDesktopNotifications", true),
         compactCards = obj.optBoolean("compactCards", false),
-        preferPortableUpdates =
-          obj.optBoolean("preferPortableUpdates", WindowsAppPaths.isPortableExecution()),
       )
     }.getOrDefault(fallback)
   }
@@ -203,16 +179,10 @@ class DesktopAppStorage(
           put("autoPlayNextEpisode", s.autoPlayNextEpisode)
           put("autoLoadSubtitles", s.autoLoadSubtitles)
           put("includeSubtitlesInDownloads", s.includeSubtitlesInDownloads)
-          put("autoCheckUpdates", s.autoCheckUpdates)
-          put("lastUpdateCheckMs", s.lastUpdateCheckMs)
-          put("dismissedReleaseTag", s.dismissedReleaseTag)
-          put("cachedReleaseJson", s.cachedReleaseJson)
-          put("githubRepo", s.githubRepo)
           put("minimizeToTrayOnClose", s.minimizeToTrayOnClose)
           put("launchAtStartup", s.launchAtStartup)
           put("enableDesktopNotifications", s.enableDesktopNotifications)
           put("compactCards", s.compactCards)
-          put("preferPortableUpdates", s.preferPortableUpdates)
         }
       writeAtomic(settingsFile, obj.toString(2))
     }
@@ -342,7 +312,6 @@ class DesktopAppStorage(
   }
 
   companion object {
-    const val UPDATE_CHECK_COOLDOWN_MS = 6 * 60 * 60 * 1000L
 
     fun movieToJson(m: Movie): JSONObject =
       JSONObject().apply {

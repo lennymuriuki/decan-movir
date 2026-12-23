@@ -10,7 +10,9 @@ import android.net.Uri
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,25 +35,37 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Hd
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -93,7 +108,11 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.data.download.DownloadTaskInfo
+import com.example.data.download.OfflineSeriesHierarchy
+import com.example.data.download.OfflineSeriesSummary
 import com.example.data.download.StreamDownloadManager
+import com.example.data.local.LocalPhoneVideoRepository
+import com.example.data.local.PhoneVideoItem
 import com.example.data.model.Movie
 import com.example.data.model.SavedMovieEntry
 import com.example.data.remote.MovieCatalogRepository
@@ -140,6 +159,10 @@ fun MediaPlayerScreen(
   initialPositionMs: Long = 0L,
   localPlayUri: String? = null,
   localTitle: String? = null,
+  offlineSeriesKey: String = "",
+  phoneFolderId: String = "",
+  safTreeUri: String = "",
+  safDocId: String = "",
   savedEntry: SavedMovieEntry?,
   savedLibraryMap: Map<String, SavedMovieEntry> = emptyMap(),
   catalogRepository: MovieCatalogRepository,
@@ -166,6 +189,12 @@ fun MediaPlayerScreen(
     }
 
   var activeMovieId by remember(movieId) { mutableStateOf(movieId) }
+  var activeLocalPlayUri by remember(localPlayUri) {
+    mutableStateOf(localPlayUri?.takeIf { it.isNotBlank() })
+  }
+  var activeLocalTitle by remember(localTitle) {
+    mutableStateOf(localTitle?.takeIf { it.isNotBlank() })
+  }
   var movieHistoryStack by remember(movieId) { mutableStateOf<List<PlayerQueueEntry>>(emptyList()) }
   var movie by remember(activeMovieId) {
     val initialMatch =
@@ -198,10 +227,16 @@ fun MediaPlayerScreen(
   var activeStream by remember { mutableStateOf<MovieBoxStream?>(null) }
   var activeSubtitle by remember { mutableStateOf<MovieBoxSubtitle?>(null) }
   var subtitleCues by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
-  var offlineSubTracks by remember(localPlayUri) {
+  var offlineSubTracks by remember(activeLocalPlayUri) {
     mutableStateOf<Map<String, List<SubtitleCue>>>(emptyMap())
   }
-  var offlineTaskMeta by remember(localPlayUri) { mutableStateOf<DownloadTaskInfo?>(null) }
+  var offlineTaskMeta by remember(activeLocalPlayUri) { mutableStateOf<DownloadTaskInfo?>(null) }
+  var offlineSeriesMeta by remember(offlineSeriesKey, localPlayUri) {
+    mutableStateOf<OfflineSeriesSummary?>(null)
+  }
+  var phoneFolderPlaylist by remember(phoneFolderId, safTreeUri, safDocId, localPlayUri) {
+    mutableStateOf<List<PhoneVideoItem>>(emptyList())
+  }
   var isLoadingMedia by remember { mutableStateOf(localPlayUri.isNullOrBlank()) }
 
   val isInPipMode = rememberIsInPictureInPictureMode()
@@ -231,6 +266,7 @@ fun MediaPlayerScreen(
   }
   var gestureHudType by remember { mutableStateOf<PlayerHudGestureType?>(null) }
   var gestureHudFraction by remember { mutableFloatStateOf(0f) }
+  var gestureSeekLabel by remember { mutableStateOf<String?>(null) }
 
   // Media3 ExoPlayer runtime state
   var exoPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
@@ -259,7 +295,7 @@ fun MediaPlayerScreen(
   var videoWidth by remember { mutableIntStateOf(16) }
   var videoHeight by remember { mutableIntStateOf(9) }
   var seekFeedbackText by remember { mutableStateOf<String?>(null) }
-  var upNextDismissed by remember(selectedSeason, selectedEpisode, activeMovieId) {
+  var upNextDismissed by remember(selectedSeason, selectedEpisode, activeMovieId, activeLocalPlayUri) {
     mutableStateOf(false)
   }
 
@@ -271,7 +307,7 @@ fun MediaPlayerScreen(
         ?: task?.movieId?.takeIf { it.isNotBlank() }
         ?: activeMovieId
     val resolvedTitle =
-      localTitle?.takeIf { it.isNotBlank() }
+      activeLocalTitle?.takeIf { it.isNotBlank() }
         ?: task?.cleanDisplayTitle?.takeIf { it.isNotBlank() }
         ?: currentM?.title
         ?: "Decan Theater"
@@ -294,7 +330,7 @@ fun MediaPlayerScreen(
       episode = resolvedEpisode,
       positionMs = posMs,
       durationMs = durMs,
-      localUri = localPlayUri.orEmpty(),
+      localUri = activeLocalPlayUri.orEmpty(),
     )
   }
 
@@ -417,15 +453,33 @@ fun MediaPlayerScreen(
     }
   }
 
-  // Initial load for movie detail, streams, subtitles & recommendations
-  LaunchedEffect(activeMovieId, localPlayUri) {
-    if (!localPlayUri.isNullOrBlank()) {
+  // Initial load for movie detail, streams, subtitles & recommendations (or offline series/phone folder queues)
+  LaunchedEffect(activeMovieId, activeLocalPlayUri) {
+    val currentLocalUri = activeLocalPlayUri
+    if (!currentLocalUri.isNullOrBlank()) {
+      val allDownloads = StreamDownloadManager.queryAllDownloads(context)
       val matchedTask =
-        StreamDownloadManager.queryAllDownloads(context).firstOrNull {
-          it.localUri == localPlayUri
-        }
+        allDownloads.firstOrNull { it.localUri == currentLocalUri }
       offlineTaskMeta = matchedTask
+
       if (matchedTask != null) {
+        val seriesList = OfflineSeriesHierarchy.buildSeriesHierarchy(allDownloads)
+        val matchedSeries =
+          seriesList.firstOrNull { series ->
+            (offlineSeriesKey.isNotBlank() && series.key == offlineSeriesKey) ||
+              series.allEpisodesOrdered.any { it.task.localUri == currentLocalUri }
+          }
+        offlineSeriesMeta = matchedSeries
+        if (matchedSeries != null) {
+          seasons =
+            matchedSeries.seasons.map { sg ->
+              com.example.data.remote.moviebox.MovieBoxSeason(
+                season = sg.seasonNumber,
+                episodeCount =
+                  sg.episodes.maxOfOrNull { ep -> ep.episodeNumber } ?: sg.episodes.size,
+              )
+            }
+        }
         if (selectedSeason <= 0 && matchedTask.seasonNumber > 0) {
           selectedSeason = matchedTask.seasonNumber
         }
@@ -438,7 +492,7 @@ fun MediaPlayerScreen(
               movieId = matchedTask.movieId.ifBlank { movieId },
               season = matchedTask.seasonNumber,
               episode = matchedTask.episodeNumber,
-              localUri = localPlayUri,
+              localUri = currentLocalUri,
               relativePath = matchedTask.relativePath,
               title = matchedTask.title,
             )
@@ -446,7 +500,7 @@ fun MediaPlayerScreen(
             pendingSeekMs = resumed.positionMs
           }
         }
-        if (movie == null && matchedTask.displayArtworkUrl.isNotBlank()) {
+        if (movie == null && (matchedTask.displayArtworkUrl.isNotBlank() || matchedTask.isSeriesFolder)) {
           movie =
             Movie(
               id = matchedTask.movieId.ifBlank { "local_${matchedTask.id}" },
@@ -458,7 +512,7 @@ fun MediaPlayerScreen(
               releaseDateLabel = matchedTask.releaseYear,
               posterUrl = matchedTask.posterUrl,
               backdropUrl = matchedTask.backdropUrl,
-              previewUrl = localPlayUri,
+              previewUrl = currentLocalUri,
               synopsis = "Downloaded offline in Decan Movie.",
               runtimeMinutes = 0,
               contentRating = "",
@@ -466,13 +520,27 @@ fun MediaPlayerScreen(
               sourceProvider = "Offline",
             )
         }
+      } else if (phoneFolderPlaylist.isEmpty()) {
+        phoneFolderPlaylist =
+          when {
+            safTreeUri.isNotBlank() ->
+              LocalPhoneVideoRepository.browseSafDirectory(
+                context = context,
+                treeUriString = safTreeUri,
+                parentDocumentId = safDocId.ifBlank { null },
+              ).videos
+            phoneFolderId.isNotBlank() ->
+              LocalPhoneVideoRepository.scanMediaStoreVideos(context)
+                .filter { it.folderId == phoneFolderId }
+            else -> emptyList()
+          }
       }
 
-      val targetTitle = localTitle?.takeIf { it.isNotBlank() } ?: movie?.title.orEmpty()
+      val targetTitle = activeLocalTitle?.takeIf { it.isNotBlank() } ?: movie?.title.orEmpty()
       val discovered =
         StreamDownloadManager.findOfflineSubtitlesForMedia(
           context = context,
-          localUri = localPlayUri,
+          localUri = currentLocalUri,
           mediaTitle = targetTitle,
         )
       offlineSubTracks = discovered.associate { it.first.url to it.second }
@@ -583,9 +651,32 @@ fun MediaPlayerScreen(
     }
 
   val playbackUrl =
-    localPlayUri?.takeIf { it.isNotBlank() } ?: activeStream?.url ?: movie?.previewUrl
+    activeLocalPlayUri?.takeIf { it.isNotBlank() } ?: activeStream?.url ?: movie?.previewUrl
   val playbackHeaders =
-    if (!localPlayUri.isNullOrBlank()) emptyMap() else activeStream?.headers.orEmpty()
+    if (!activeLocalPlayUri.isNullOrBlank()) emptyMap() else activeStream?.headers.orEmpty()
+
+  fun switchToOfflineMedia(newUri: String, newTitle: String, newSeason: Int, newEpisode: Int) {
+    if (newUri.isBlank()) return
+    if (currentPositionMs >= 2_000L) {
+      persistWatchProgress(currentPositionMs, durationMs)
+    }
+    runCatching {
+      exoPlayer?.stop()
+      exoPlayer?.release()
+    }
+    exoPlayer = null
+    isPlaying = false
+    isBuffering = true
+    playerError = null
+    upNextDismissed = false
+    selectedSeason = newSeason
+    selectedEpisode = newEpisode
+    pendingSeekMs = 0L
+    currentPositionMs = 0L
+    durationMs = 0L
+    activeLocalTitle = newTitle
+    activeLocalPlayUri = newUri
+  }
 
   fun switchToMovieInPlayer(
     targetId: String,
@@ -630,6 +721,30 @@ fun MediaPlayerScreen(
   }
 
   fun switchToEpisode(newSeason: Int, newEpisode: Int) {
+    val offlineSeries = offlineSeriesMeta
+    if (!activeLocalPlayUri.isNullOrBlank() && offlineSeries != null) {
+      val targetEp =
+        offlineSeries.seasons
+          .firstOrNull { it.seasonNumber == newSeason }
+          ?.episodes
+          ?.firstOrNull { it.episodeNumber == newEpisode }
+          ?: offlineSeries.seasons
+            .firstOrNull { it.seasonNumber == newSeason }
+            ?.episodes
+            ?.firstOrNull()
+      val uri = targetEp?.task?.localUri
+      if (targetEp != null && !uri.isNullOrBlank()) {
+        switchToOfflineMedia(
+          newUri = uri,
+          newTitle = targetEp.task.title,
+          newSeason = targetEp.seasonNumber,
+          newEpisode = targetEp.episodeNumber,
+        )
+      } else {
+        onNotify("S${newSeason}E${newEpisode} is not downloaded yet")
+      }
+      return
+    }
     val sid = movie?.subjectId.orEmpty()
     if (sid.isBlank()) return
     selectedSeason = newSeason
@@ -640,6 +755,34 @@ fun MediaPlayerScreen(
   }
 
   fun goToNextEpisode() {
+    val offlineSeries = offlineSeriesMeta
+    if (!activeLocalPlayUri.isNullOrBlank() && offlineSeries != null) {
+      val nextEp =
+        OfflineSeriesHierarchy.findNextEpisode(offlineSeries, selectedSeason, selectedEpisode)
+      val nextUri = nextEp?.task?.localUri
+      if (nextEp != null && !nextUri.isNullOrBlank()) {
+        switchToOfflineMedia(
+          newUri = nextUri,
+          newTitle = nextEp.task.title,
+          newSeason = nextEp.seasonNumber,
+          newEpisode = nextEp.episodeNumber,
+        )
+      } else {
+        onNotify("You are on the last downloaded episode")
+      }
+      return
+    }
+    if (!activeLocalPlayUri.isNullOrBlank() && phoneFolderPlaylist.isNotEmpty()) {
+      val idx = phoneFolderPlaylist.indexOfFirst { it.contentUri == activeLocalPlayUri }
+      val nextVid = if (idx >= 0 && idx + 1 < phoneFolderPlaylist.size) phoneFolderPlaylist[idx + 1] else null
+      if (nextVid != null) {
+        switchToOfflineMedia(nextVid.contentUri, nextVid.title, 0, 0)
+      } else {
+        onNotify("Last video in folder")
+      }
+      return
+    }
+
     val currentSeasonObj = seasons.firstOrNull { it.season == selectedSeason }
     if (currentSeasonObj != null) {
       if (selectedEpisode < currentSeasonObj.episodeCount) {
@@ -648,13 +791,13 @@ fun MediaPlayerScreen(
         val nextSeason = seasons.firstOrNull { it.season > selectedSeason }
         if (nextSeason != null) {
           switchToEpisode(nextSeason.season, 1)
-        } else if (localPlayUri.isNullOrBlank()) {
+        } else if (activeLocalPlayUri.isNullOrBlank()) {
           upNextQueue.firstOrNull()?.let { nextItem ->
             switchToMovieInPlayer(nextItem.id, pushCurrentToHistory = true)
           }
         }
       }
-    } else if (localPlayUri.isNullOrBlank()) {
+    } else if (activeLocalPlayUri.isNullOrBlank()) {
       upNextQueue.firstOrNull()?.let { nextItem ->
         switchToMovieInPlayer(nextItem.id, pushCurrentToHistory = true)
       }
@@ -662,6 +805,36 @@ fun MediaPlayerScreen(
   }
 
   fun goToPreviousEpisode() {
+    val offlineSeries = offlineSeriesMeta
+    if (!activeLocalPlayUri.isNullOrBlank() && offlineSeries != null) {
+      val prevEp =
+        OfflineSeriesHierarchy.findPreviousEpisode(offlineSeries, selectedSeason, selectedEpisode)
+      val prevUri = prevEp?.task?.localUri
+      if (prevEp != null && !prevUri.isNullOrBlank()) {
+        switchToOfflineMedia(
+          newUri = prevUri,
+          newTitle = prevEp.task.title,
+          newSeason = prevEp.seasonNumber,
+          newEpisode = prevEp.episodeNumber,
+        )
+      } else {
+        exoPlayer?.seekTo(0L)
+        currentPositionMs = 0L
+      }
+      return
+    }
+    if (!activeLocalPlayUri.isNullOrBlank() && phoneFolderPlaylist.isNotEmpty()) {
+      val idx = phoneFolderPlaylist.indexOfFirst { it.contentUri == activeLocalPlayUri }
+      val prevVid = if (idx > 0) phoneFolderPlaylist[idx - 1] else null
+      if (prevVid != null) {
+        switchToOfflineMedia(prevVid.contentUri, prevVid.title, 0, 0)
+      } else {
+        exoPlayer?.seekTo(0L)
+        currentPositionMs = 0L
+      }
+      return
+    }
+
     val currentSeasonObj = seasons.firstOrNull { it.season == selectedSeason }
     if (currentSeasonObj != null && selectedEpisode > 1) {
       switchToEpisode(selectedSeason, selectedEpisode - 1)
@@ -669,7 +842,7 @@ fun MediaPlayerScreen(
       val prevSeason = seasons.lastOrNull { it.season < selectedSeason }
       if (prevSeason != null) {
         switchToEpisode(prevSeason.season, prevSeason.episodeCount)
-      } else if (localPlayUri.isNullOrBlank() && movieHistoryStack.isNotEmpty()) {
+      } else if (activeLocalPlayUri.isNullOrBlank() && movieHistoryStack.isNotEmpty()) {
         val prevEntry = movieHistoryStack.last()
         movieHistoryStack = movieHistoryStack.dropLast(1)
         switchToMovieInPlayer(
@@ -763,9 +936,19 @@ fun MediaPlayerScreen(
               durationMs = completedDuration
               currentPositionMs = completedDuration
               persistWatchProgress(completedDuration, completedDuration)
+              val hasOfflineNext =
+                offlineSeriesMeta?.let {
+                  OfflineSeriesHierarchy.findNextEpisode(it, selectedSeason, selectedEpisode) != null
+                } ?: false
+              val hasPhoneNext =
+                phoneFolderPlaylist.indexOfFirst { it.contentUri == activeLocalPlayUri }
+                  .let { it >= 0 && it + 1 < phoneFolderPlaylist.size }
               val canAutoAdvance =
                 appSettings.autoPlayNextEpisode &&
-                  (seasons.isNotEmpty() || (localPlayUri.isNullOrBlank() && upNextQueue.isNotEmpty()))
+                  (hasOfflineNext ||
+                    hasPhoneNext ||
+                    (activeLocalPlayUri.isNullOrBlank() &&
+                      (seasons.isNotEmpty() || upNextQueue.isNotEmpty())))
               if (canAutoAdvance) goToNextEpisode()
               else controlsVisible = true
             }
@@ -830,16 +1013,36 @@ fun MediaPlayerScreen(
       SrtParser.findActiveCueText(subtitleCues, currentPositionMs, appSettings.subtitleOffsetMs)
     }
 
-  val displayTitle = localTitle?.takeIf { it.isNotBlank() } ?: movie?.title ?: "Decan Theater"
+  val displayTitle = activeLocalTitle?.takeIf { it.isNotBlank() } ?: movie?.title ?: "Decan Theater"
   val episodeBadge =
     if (selectedSeason > 0 && selectedEpisode > 0) "S${selectedSeason} E${selectedEpisode}" else null
 
+  val hasNextOfflineSeriesEp =
+    offlineSeriesMeta?.let {
+      OfflineSeriesHierarchy.findNextEpisode(it, selectedSeason, selectedEpisode) != null
+    } ?: false
+  val hasPrevOfflineSeriesEp =
+    offlineSeriesMeta?.let {
+      OfflineSeriesHierarchy.findPreviousEpisode(it, selectedSeason, selectedEpisode) != null
+    } ?: false
+  val phoneIdx =
+    if (!activeLocalPlayUri.isNullOrBlank() && phoneFolderPlaylist.isNotEmpty()) {
+      phoneFolderPlaylist.indexOfFirst { it.contentUri == activeLocalPlayUri }
+    } else -1
+  val hasNextPhoneVideo = phoneIdx >= 0 && phoneIdx + 1 < phoneFolderPlaylist.size
+  val hasPrevPhoneVideo = phoneIdx > 0
+
   val currentSeasonObjForNext = seasons.firstOrNull { it.season == selectedSeason }
-  val hasNextEpInSeries =
-    seasons.isNotEmpty() &&
+  val hasNextOnlineEp =
+    activeLocalPlayUri.isNullOrBlank() &&
+      seasons.isNotEmpty() &&
       ((currentSeasonObjForNext != null && selectedEpisode < currentSeasonObjForNext.episodeCount) ||
         seasons.any { it.season > selectedSeason })
-  val hasNextQueuedItem = hasNextEpInSeries || (localPlayUri.isNullOrBlank() && upNextQueue.isNotEmpty())
+  val hasNextQueuedItem =
+    hasNextOfflineSeriesEp ||
+      hasNextPhoneVideo ||
+      hasNextOnlineEp ||
+      (activeLocalPlayUri.isNullOrBlank() && upNextQueue.isNotEmpty())
   val remainingSec = ((durationMs - currentPositionMs) / 1000L).toInt()
   val upNextSeconds =
     if (
@@ -853,20 +1056,20 @@ fun MediaPlayerScreen(
     else null
 
   val canGoPrevious =
-    seasons.isNotEmpty() ||
-      (localPlayUri.isNullOrBlank() && movieHistoryStack.isNotEmpty()) ||
+    hasPrevOfflineSeriesEp ||
+      hasPrevPhoneVideo ||
+      (activeLocalPlayUri.isNullOrBlank() && (seasons.isNotEmpty() || movieHistoryStack.isNotEmpty())) ||
       currentPositionMs > 2000L
-  val canGoNext =
-    seasons.isNotEmpty() || (localPlayUri.isNullOrBlank() && upNextQueue.isNotEmpty())
+  val canGoNext = hasNextQueuedItem
 
   val streamOnlyNoDownload =
     movie != null &&
-      localPlayUri.isNullOrBlank() &&
+      activeLocalPlayUri.isNullOrBlank() &&
       seasons.isEmpty() &&
       streams.isNotEmpty() &&
       streams.none { it.isPlayableDirect }
   val canDownloadStreams =
-    movie != null && localPlayUri.isNullOrBlank() && !streamOnlyNoDownload
+    movie != null && activeLocalPlayUri.isNullOrBlank() && !streamOnlyNoDownload
 
   val overlayState =
     PlayerOverlayState(
@@ -903,6 +1106,7 @@ fun MediaPlayerScreen(
       upNextSeconds = upNextSeconds,
       gestureHudType = gestureHudType,
       gestureHudFraction = gestureHudFraction,
+      gestureSeekLabel = gestureSeekLabel,
       canEnterPip = pipSupported,
     )
 
@@ -994,10 +1198,27 @@ fun MediaPlayerScreen(
       if (!isInPipMode) {
         PlayerGestureLayer(
           isLocked = isLocked,
+          currentPositionMs = currentPositionMs,
+          durationMs = durationMs,
           onToggleControls = { controlsVisible = !controlsVisible },
           onDoubleTapSeek = { delta ->
             seekTo(currentPositionMs + delta)
             seekFeedbackText = if (delta < 0) "-10s" else "+10s"
+          },
+          onDoubleTapPlayPause = {
+            val player = exoPlayer ?: return@PlayerGestureLayer
+            if (player.isPlaying) {
+              player.pause()
+              isPlaying = false
+              if (currentPositionMs >= 2_000L) {
+                persistWatchProgress(currentPositionMs, durationMs)
+              }
+              seekFeedbackText = "Paused"
+            } else {
+              player.play()
+              isPlaying = true
+              seekFeedbackText = "Playing"
+            }
           },
           onVerticalVolumeDrag = { delta ->
             val next = (volume + delta).coerceIn(0f, 1f)
@@ -1011,7 +1232,22 @@ fun MediaPlayerScreen(
             gestureHudType = PlayerHudGestureType.BRIGHTNESS
             gestureHudFraction = next
           },
-          onGestureDragEnd = { gestureHudType = null },
+          onHorizontalSeekPreview = { targetMs, deltaMs ->
+            val deltaSec = deltaMs / 1000L
+            val sign = if (deltaSec >= 0) "+" else ""
+            gestureHudType = PlayerHudGestureType.SEEK
+            gestureSeekLabel =
+              "${com.example.ui.components.formatPlaybackDuration(targetMs)} ($sign${deltaSec}s)"
+          },
+          onHorizontalSeekCommit = { targetMs ->
+            seekTo(targetMs)
+            gestureSeekLabel = null
+            gestureHudType = null
+          },
+          onGestureDragEnd = {
+            gestureSeekLabel = null
+            gestureHudType = null
+          },
         )
       }
 
@@ -1163,25 +1399,120 @@ fun MediaPlayerScreen(
         verticalArrangement = Arrangement.spacedBy(18.dp),
       ) {
         item {
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-              text = displayTitle,
-              style = MaterialTheme.typography.headlineSmall,
-              color = MaterialTheme.colorScheme.onBackground,
-            )
-            val metaParts =
-              listOfNotNull(
-                episodeBadge,
-                currentMovie?.releaseYear?.takeIf { it.isNotBlank() },
-                currentMovie?.genre?.takeIf { it.isNotBlank() },
-                currentMovie?.imdbRating?.let { "IMDb $it" },
-              )
-            if (metaParts.isNotEmpty()) {
+          var showInfoExpanded by remember(activeMovieId) { mutableStateOf(false) }
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // Bold title + inline "Info >" expandable toggle (Screenshot 2)
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
               Text(
-                text = metaParts.joinToString(" • "),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = displayTitle,
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.weight(1f, fill = false),
               )
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier =
+                  Modifier.clip(RoundedCornerShape(6.dp))
+                    .clickable { showInfoExpanded = !showInfoExpanded }
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                    .testTag("player_info_toggle"),
+              ) {
+                Text(
+                  text = if (showInfoExpanded) "Less" else "Info",
+                  style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Icon(
+                  imageVector = Icons.Filled.ChevronRight,
+                  contentDescription = if (showInfoExpanded) "Collapse info" else "Show info",
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(16.dp),
+                )
+              }
+            }
+
+            // Pipe-separated metadata line with gold star rating (Screenshot 2)
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              val ratingVal = currentMovie?.imdbRating?.takeIf { it.isNotBlank() }
+              if (ratingVal != null) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.Star,
+                    contentDescription = "Rating",
+                    tint = Color(0xFFFBBF24),
+                    modifier = Modifier.size(14.dp),
+                  )
+                  Text(
+                    text = ratingVal,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color(0xFFFBBF24),
+                  )
+                }
+              }
+              val pipeItems =
+                listOfNotNull(
+                  episodeBadge,
+                  currentMovie?.releaseYear?.takeIf { it.isNotBlank() },
+                  currentMovie?.country?.takeIf { it.isNotBlank() },
+                  currentMovie?.genre?.takeIf { it.isNotBlank() },
+                  seasons.takeIf { it.isNotEmpty() }?.let {
+                    if (it.size == 1) "1 season" else "${it.size} seasons"
+                  },
+                )
+              if (pipeItems.isNotEmpty()) {
+                val prefix = if (ratingVal != null) "| " else ""
+                Text(
+                  text = prefix + pipeItems.joinToString(" | "),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                )
+              }
+            }
+
+            if (showInfoExpanded && currentMovie != null) {
+              Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(0.5.dp, Color(0xFF262A34)),
+                modifier = Modifier.fillMaxWidth().testTag("player_expanded_info_card"),
+              ) {
+                Column(
+                  modifier = Modifier.padding(12.dp),
+                  verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  if (currentMovie.synopsis.isNotBlank()) {
+                    Text(
+                      text = currentMovie.synopsis,
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                    )
+                  }
+                  val detailCredits =
+                    listOfNotNull(
+                      currentMovie.director.takeIf { it.isNotBlank() }?.let { "Director: $it" },
+                      currentMovie.language?.takeIf { it.isNotBlank() }?.let { "Audio: $it" },
+                    )
+                  if (detailCredits.isNotEmpty()) {
+                    Text(
+                      text = detailCredits.joinToString(" • "),
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                }
+              }
             }
 
             val activeSavedEntry =
@@ -1191,119 +1522,43 @@ fun MediaPlayerScreen(
                 } ?: (if (activeMovieId == movieId) savedEntry else null)
               }
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Sleek Charcoal Rounded-Pill Action Bar (Screenshot 2)
+            LazyRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
               item {
-                OutlinedButton(
-                  onClick = { goToPreviousEpisode() },
+                PlayerActionPill(
+                  icon = Icons.Filled.SkipPrevious,
+                  label = "Prev",
                   enabled = canGoPrevious,
-                  shape = MaterialTheme.shapes.large,
-                  modifier = Modifier.testTag("player_quick_prev_button"),
-                ) {
-                  Icon(
-                    imageVector = Icons.Filled.SkipPrevious,
-                    contentDescription = "Previous stream",
-                    modifier = Modifier.size(16.dp),
-                  )
-                  Spacer(modifier = Modifier.width(4.dp))
-                  Text("Prev")
-                }
+                  onClick = { goToPreviousEpisode() },
+                  testTag = "player_quick_prev_button",
+                )
               }
               item {
-                FilledTonalButton(
-                  onClick = { goToNextEpisode() },
+                PlayerActionPill(
+                  icon = Icons.Filled.SkipNext,
+                  label = "Next",
                   enabled = canGoNext,
-                  shape = MaterialTheme.shapes.large,
-                  modifier = Modifier.testTag("player_quick_next_button"),
-                ) {
-                  Text("Next")
-                  Spacer(modifier = Modifier.width(4.dp))
-                  Icon(
-                    imageVector = Icons.Filled.SkipNext,
-                    contentDescription = "Next stream",
-                    modifier = Modifier.size(16.dp),
-                  )
-                }
-              }
-              item {
-                FilledTonalButton(
-                  onClick = { showSettingsSheet = true },
-                  shape = MaterialTheme.shapes.large,
-                ) {
-                  Icon(imageVector = Icons.Filled.Hd, contentDescription = null, modifier = Modifier.size(16.dp))
-                  Spacer(modifier = Modifier.width(6.dp))
-                  Text(activeStream?.quality ?: "Quality")
-                }
-              }
-              item {
-                FilledTonalButton(
-                  onClick = { showSubtitleSheet = true },
-                  shape = MaterialTheme.shapes.large,
-                ) {
-                  Icon(
-                    imageVector = Icons.Filled.ClosedCaption,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                  )
-                  Spacer(modifier = Modifier.width(6.dp))
-                  Text(activeSubtitle?.language ?: "CC (${subtitles.size})")
-                }
-              }
-              item {
-                FilledTonalButton(
-                  onClick = { toggleMute() },
-                  shape = MaterialTheme.shapes.large,
-                ) {
-                  Icon(
-                    imageVector =
-                      if (isMuted) Icons.AutoMirrored.Filled.VolumeOff
-                      else Icons.AutoMirrored.Filled.VolumeUp,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                  )
-                  Spacer(modifier = Modifier.width(6.dp))
-                  Text(if (isMuted) "Muted" else "${(volume * 100f).roundToInt()}%")
-                }
+                  highlight = canGoNext,
+                  onClick = { goToNextEpisode() },
+                  testTag = "player_quick_next_button",
+                )
               }
               if (currentMovie != null && localPlayUri.isNullOrBlank()) {
                 item {
-                  FilledTonalButton(
-                    onClick = { showBatchDownloadSheet = true },
-                    enabled = !streamOnlyNoDownload,
-                    shape = MaterialTheme.shapes.large,
-                  ) {
-                    Icon(
-                      imageVector = Icons.Filled.Download,
-                      contentDescription = null,
-                      modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                      when {
-                        streamOnlyNoDownload -> "Stream-Only"
-                        seasons.isNotEmpty() -> "Batch Download"
-                        else -> "Download"
-                      }
-                    )
-                  }
-                }
-                item {
-                  OutlinedButton(
+                  PlayerActionPill(
+                    icon = if (activeSavedEntry != null) Icons.Filled.Check else Icons.Filled.Add,
+                    label = if (activeSavedEntry != null) "In list" else "Add to list",
+                    highlight = activeSavedEntry != null,
                     onClick = { onToggleWatchlist(currentMovie) },
-                    shape = MaterialTheme.shapes.large,
-                  ) {
-                    Icon(
-                      imageVector =
-                        if (activeSavedEntry != null) Icons.Filled.Bookmark
-                        else Icons.Filled.BookmarkAdd,
-                      contentDescription = null,
-                      modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (activeSavedEntry != null) "Saved" else "Watchlist")
-                  }
+                  )
                 }
                 item {
-                  OutlinedButton(
+                  PlayerActionPill(
+                    icon = Icons.Filled.Share,
+                    label = "Share",
                     onClick = {
                       val shareIntent =
                         Intent(Intent.ACTION_SEND).apply {
@@ -1312,56 +1567,171 @@ fun MediaPlayerScreen(
                         }
                       context.startActivity(Intent.createChooser(shareIntent, "Share"))
                     },
-                    shape = MaterialTheme.shapes.large,
-                  ) {
-                    Icon(imageVector = Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Share")
-                  }
+                  )
                 }
+                item {
+                  PlayerActionPill(
+                    icon = Icons.Filled.Download,
+                    label =
+                      when {
+                        streamOnlyNoDownload -> "Stream-Only"
+                        seasons.isNotEmpty() -> "Download"
+                        else -> "Download"
+                      },
+                    enabled = !streamOnlyNoDownload,
+                    onClick = { showBatchDownloadSheet = true },
+                  )
+                }
+              }
+              item {
+                PlayerActionPill(
+                  icon = Icons.Filled.Hd,
+                  label = activeStream?.quality ?: "Quality",
+                  onClick = { showSettingsSheet = true },
+                )
+              }
+              item {
+                PlayerActionPill(
+                  icon = Icons.Filled.ClosedCaption,
+                  label = activeSubtitle?.language ?: "CC (${subtitles.size})",
+                  onClick = { showSubtitleSheet = true },
+                )
+              }
+              item {
+                PlayerActionPill(
+                  icon =
+                    if (isMuted) Icons.AutoMirrored.Filled.VolumeOff
+                    else Icons.AutoMirrored.Filled.VolumeUp,
+                  label = if (isMuted) "Muted" else "${(volume * 100f).roundToInt()}%",
+                  onClick = { toggleMute() },
+                )
               }
             }
           }
         }
 
-        if (seasons.isNotEmpty()) {
+        // Resources Section Header + Dropdown Selectors + Episode Grid (Screenshot 2)
+        if (seasons.isNotEmpty() || dubs.isNotEmpty()) {
           item {
-            EpisodeNumberGrid(
-              seasons = seasons,
-              selectedSeason = selectedSeason,
-              selectedEpisode = selectedEpisode,
-              onSelectSeason = { seasonNum -> switchToEpisode(seasonNum, 1) },
-              onSelectEpisode = { seasonNum, epNum -> switchToEpisode(seasonNum, epNum) },
-              actionLabel = if (localPlayUri.isNullOrBlank()) "Multi-Download" else null,
-              onActionClick =
-                if (localPlayUri.isNullOrBlank()) {
-                  { showBatchDownloadSheet = true }
-                } else null,
-            )
-          }
-        }
+            var showDubDropdown by remember { mutableStateOf(false) }
+            var showSeasonDropdown by remember { mutableStateOf(false) }
+            val activeDubName =
+              dubs.firstOrNull { it.subjectId == currentMovie?.subjectId }?.langName
+                ?: currentMovie?.language?.takeIf { it.isNotBlank() }
+                ?: "Original Audio"
+            val activeSeasonLabel =
+              "Season ${selectedSeason.coerceAtLeast(1).toString().padStart(2, '0')}"
 
-        if (dubs.isNotEmpty()) {
-          item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-              Text(
-                text = "Audio Dubs",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-              )
-              LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(dubs, key = { it.subjectId }) { dub ->
-                  FilterChip(
-                    selected = dub.subjectId == currentMovie?.subjectId,
-                    onClick = {
-                      switchToMovieInPlayer(
-                        targetId = "mbox_${dub.subjectId}",
-                        pushCurrentToHistory = true,
-                      )
-                    },
-                    label = { Text(dub.langName) },
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+              HorizontalDivider(color = Color(0xFF1F232C), thickness = 0.5.dp)
+
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Text(
+                  text = "Resources",
+                  style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                  color = MaterialTheme.colorScheme.onBackground,
+                )
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  Text(
+                    text = "Streamed by Decan Cinema",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                  Icon(
+                    imageVector = Icons.Outlined.Info,
+                    contentDescription = "Source info",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp),
                   )
                 }
+              }
+
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (dubs.isNotEmpty()) {
+                  item {
+                    Box {
+                      ResourceDropdownPill(
+                        label = activeDubName,
+                        onClick = { showDubDropdown = true },
+                      )
+                      DropdownMenu(
+                        expanded = showDubDropdown,
+                        onDismissRequest = { showDubDropdown = false },
+                      ) {
+                        dubs.forEach { dub ->
+                          DropdownMenuItem(
+                            text = { Text(dub.langName) },
+                            onClick = {
+                              showDubDropdown = false
+                              switchToMovieInPlayer(
+                                targetId = "mbox_${dub.subjectId}",
+                                pushCurrentToHistory = true,
+                              )
+                            },
+                          )
+                        }
+                      }
+                    }
+                  }
+                } else {
+                  item {
+                    ResourceDropdownPill(
+                      label = activeDubName,
+                      onClick = { showSettingsSheet = true },
+                    )
+                  }
+                }
+
+                if (seasons.isNotEmpty()) {
+                  item {
+                    Box {
+                      ResourceDropdownPill(
+                        label = activeSeasonLabel,
+                        onClick = {
+                          if (seasons.size > 1) showSeasonDropdown = true
+                        },
+                      )
+                      DropdownMenu(
+                        expanded = showSeasonDropdown,
+                        onDismissRequest = { showSeasonDropdown = false },
+                      ) {
+                        seasons.forEach { seasonObj ->
+                          val sLabel = "Season ${seasonObj.season.toString().padStart(2, '0')}"
+                          DropdownMenuItem(
+                            text = { Text("$sLabel (${seasonObj.episodeCount} ep)") },
+                            onClick = {
+                              showSeasonDropdown = false
+                              switchToEpisode(seasonObj.season, 1)
+                            },
+                          )
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+
+              if (seasons.isNotEmpty()) {
+                EpisodeNumberGrid(
+                  seasons = seasons,
+                  selectedSeason = selectedSeason,
+                  selectedEpisode = selectedEpisode,
+                  onSelectSeason = { seasonNum -> switchToEpisode(seasonNum, 1) },
+                  onSelectEpisode = { seasonNum, epNum -> switchToEpisode(seasonNum, epNum) },
+                  actionLabel = if (localPlayUri.isNullOrBlank()) "Multi-Download" else null,
+                  onActionClick =
+                    if (localPlayUri.isNullOrBlank()) {
+                      { showBatchDownloadSheet = true }
+                    } else null,
+                  showSeasonChips = false,
+                )
               }
             }
           }
@@ -1508,5 +1878,96 @@ fun MediaPlayerScreen(
       onDismiss = { showBatchDownloadSheet = false },
       onNotify = onNotify,
     )
+  }
+}
+
+@Composable
+private fun PlayerActionPill(
+  icon: androidx.compose.ui.graphics.vector.ImageVector,
+  label: String,
+  enabled: Boolean = true,
+  highlight: Boolean = false,
+  onClick: () -> Unit,
+  testTag: String? = null,
+) {
+  val bg =
+    when {
+      !enabled -> Color(0xFF171920)
+      highlight -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+      else -> Color(0xFF1F222A)
+    }
+  val contentTint =
+    when {
+      !enabled -> Color(0xFF5D6370)
+      highlight -> MaterialTheme.colorScheme.primary
+      else -> Color(0xFFE8ECEF)
+    }
+  Surface(
+    color = bg,
+    shape = CircleShape,
+    border =
+      if (highlight) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+      else BorderStroke(0.5.dp, Color(0xFF2B2F3A)),
+    modifier =
+      Modifier.minimumInteractiveComponentSize()
+        .heightIn(min = 38.dp)
+        .clip(CircleShape)
+        .clickable(enabled = enabled, onClick = onClick)
+        .let { m -> if (testTag != null) m.testTag(testTag) else m },
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = label,
+        tint = contentTint,
+        modifier = Modifier.size(16.dp),
+      )
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+        color = contentTint,
+        maxLines = 1,
+      )
+    }
+  }
+}
+
+@Composable
+private fun ResourceDropdownPill(
+  label: String,
+  onClick: () -> Unit,
+) {
+  val pillShape = RoundedCornerShape(8.dp)
+  Surface(
+    color = Color(0xFF151820),
+    shape = pillShape,
+    border = BorderStroke(1.dp, Color(0xFF282D38)),
+    modifier =
+      Modifier.minimumInteractiveComponentSize()
+        .clip(pillShape)
+        .clickable(onClick = onClick),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+      )
+      Icon(
+        imageVector = Icons.Filled.KeyboardArrowDown,
+        contentDescription = "Select $label",
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.size(16.dp),
+      )
+    }
   }
 }

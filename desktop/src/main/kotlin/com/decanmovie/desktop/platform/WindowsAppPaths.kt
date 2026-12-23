@@ -47,9 +47,6 @@ object WindowsAppPaths {
   fun cacheDirectory(baseDir: File = appDataDirectory()): File =
     File(baseDir, "cache").apply { mkdirs() }
 
-  fun updatesDirectory(baseDir: File = appDataDirectory()): File =
-    File(baseDir, "updates").apply { mkdirs() }
-
   fun defaultDownloadsDirectory(): File {
     val overrideDir = System.getProperty("decan.downloads.dir")?.takeIf { it.isNotBlank() }
     if (overrideDir != null) {

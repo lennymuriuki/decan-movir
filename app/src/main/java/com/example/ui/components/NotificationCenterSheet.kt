@@ -22,7 +22,6 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.LocalMovies
-import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.TrendingUp
@@ -82,7 +81,7 @@ fun NotificationCenterSheet(
           Text(
             text =
               if (unreadCount > 0) "$unreadCount unread alert(s)"
-              else "Movie drops, offline folders & app updates",
+              else "Movie drops, offline folders & cinema picks",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -142,7 +141,7 @@ fun NotificationCenterSheet(
               color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-              text = "Poster previews for new drops, folder downloads, and updates will appear here.",
+              text = "Poster previews for new drops and offline folder downloads will appear here.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -158,13 +157,11 @@ fun NotificationCenterSheet(
             val icon =
               when (item.category) {
                 NotificationCategory.DOWNLOAD -> Icons.Filled.DownloadDone
-                NotificationCategory.RELEASE -> Icons.Filled.NewReleases
                 NotificationCategory.TRENDING -> Icons.Filled.TrendingUp
               }
             val defaultCta =
               when (item.category) {
                 NotificationCategory.DOWNLOAD -> "Open"
-                NotificationCategory.RELEASE -> "Update"
                 NotificationCategory.TRENDING -> "Watch"
               }
             val ctaText = item.actionLabel ?: defaultCta

@@ -21,11 +21,11 @@ class DesktopStorageAndDownloadTest {
       val drama = Movie(id = "mbox_d99", title = "My Drama", genre = "Drama", mediaType = "Drama")
       store1.saveEntry(drama, WatchStatus.WATCHING, favorite = true, personalRating = 5, personalNote = "Great")
       store1.savePlaybackProgress(drama, season = 1, episode = 4, positionMs = 123_456L, durationMs = 2_400_000L)
-      store1.updateSettings { it.copy(preferredQuality = 720, lastUpdateCheckMs = System.currentTimeMillis()) }
+      store1.updateSettings { it.copy(preferredQuality = 720, compactCards = true) }
 
       val store2 = DesktopAppStorage(baseDir = dir)
       assertEquals(720, store2.currentSettings().preferredQuality)
-      assertFalse(store2.shouldAutoCheckUpdates())
+      assertTrue(store2.currentSettings().compactCards)
       assertEquals(1, store2.watchlist.value.size)
       assertEquals(5, store2.watchlist.value.first().personalRating)
       assertEquals(123_456L, store2.getEpisodeProgress("mbox_d99", 1, 4))

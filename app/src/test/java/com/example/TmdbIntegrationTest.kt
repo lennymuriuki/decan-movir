@@ -79,7 +79,7 @@ class TmdbIntegrationTest {
 
     val dune = parsed[0]
     assertEquals("tmdb_movie_693134", dune.id)
-    assertEquals("https://image.tmdb.org/t/p/w500/dune_poster.jpg", dune.posterUrl)
+    assertEquals("https://image.tmdb.org/t/p/w342/dune_poster.jpg", dune.posterUrl)
     assertEquals("https://image.tmdb.org/t/p/w1280/dune_backdrop.jpg", dune.backdropUrl)
     assertEquals("Sci-Fi, Adventure", dune.genre)
     assertEquals("8.3", dune.imdbRating)

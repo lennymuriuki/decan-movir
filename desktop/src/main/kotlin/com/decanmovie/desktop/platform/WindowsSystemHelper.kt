@@ -120,24 +120,6 @@ object WindowsSystemHelper {
       }
     }.getOrDefault(false)
 
-  fun launchWindowsInstaller(installerFile: File): Result<Unit> =
-    runCatching {
-      require(installerFile.exists() && installerFile.length() > 0L) {
-        "Installer file not found"
-      }
-      if (!WindowsAppPaths.isWindows) {
-        openFolderInExplorer(installerFile.parentFile?.absolutePath ?: installerFile.absolutePath)
-        return@runCatching
-      }
-      if (installerFile.name.endsWith(".exe", ignoreCase = true)) {
-        ProcessBuilder(installerFile.absolutePath).start()
-      } else if (installerFile.name.endsWith(".msi", ignoreCase = true)) {
-        ProcessBuilder("msiexec", "/i", installerFile.absolutePath).start()
-      } else {
-        openFolderInExplorer(installerFile.absolutePath)
-      }
-    }
-
   /**
    * Configures Windows HKCU Run key cleanly so Decan Movie optionally starts at Windows login.
    * No elevated admin permissions required. Safe no-op on non-Windows OS.

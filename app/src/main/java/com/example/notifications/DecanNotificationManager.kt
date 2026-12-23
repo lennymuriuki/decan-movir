@@ -35,7 +35,6 @@ import org.json.JSONObject
 
 enum class NotificationCategory(val label: String) {
   DOWNLOAD("Downloads"),
-  RELEASE("App Update"),
   TRENDING("Cinema Pick"),
 }
 
@@ -56,7 +55,6 @@ data class InAppNotification(
 
 object DecanNotificationManager {
   const val CHANNEL_DOWNLOADS = "decan_downloads"
-  const val CHANNEL_RELEASES = "decan_releases"
   const val CHANNEL_PICKS = "decan_picks"
 
   const val EXTRA_NAV_TAB = "decan_nav_tab"
@@ -97,13 +95,6 @@ object DecanNotificationManager {
           NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
           description = "Notifies when movies, series episodes, or subtitles finish downloading."
-        },
-        NotificationChannel(
-          CHANNEL_RELEASES,
-          "App Updates",
-          NotificationManager.IMPORTANCE_DEFAULT,
-        ).apply {
-          description = "Alerts when a new Decan Movie update is ready."
         },
         NotificationChannel(
           CHANNEL_PICKS,
@@ -202,47 +193,6 @@ object DecanNotificationManager {
     }
   }
 
-  fun notifyReleaseAvailable(
-    context: Context,
-    tagName: String,
-    releaseTitle: String,
-    releaseUrl: String,
-    systemEnabled: Boolean,
-    imageUrl: String? = null,
-  ) {
-    ensureInitialized(context)
-    val title = "Decan Movie $tagName Update Ready"
-    val msg = "$releaseTitle is live — faster search, anime genres & folder downloads. Tap to update."
-    recordInApp(
-      context = context,
-      item =
-        InAppNotification(
-          id = "rel_$tagName",
-          title = title,
-          message = msg,
-          category = NotificationCategory.RELEASE,
-          timestampMs = System.currentTimeMillis(),
-          targetTab = "settings",
-          externalUrl = releaseUrl,
-          imageUrl = imageUrl,
-          actionLabel = "Update Now",
-        ),
-    )
-    if (systemEnabled) {
-      postSystemNotification(
-        context = context,
-        channelId = CHANNEL_RELEASES,
-        notificationId = 4201,
-        title = title,
-        body = msg,
-        targetTab = "settings",
-        externalUrl = releaseUrl,
-        imageUrl = imageUrl,
-        ctaLabel = "Update App",
-      )
-    }
-  }
-
   fun notifyTrendingPick(
     context: Context,
     movieTitle: String,
@@ -319,7 +269,7 @@ object DecanNotificationManager {
       val posterBmp = if (!imageUrl.isNullOrBlank()) fetchBitmap(imageUrl) else null
 
       val safeExternal =
-        externalUrl?.takeIf { com.example.util.UrlValidator.isAllowedGitHubUpdateUrl(it) }
+        externalUrl?.takeIf { com.example.util.UrlValidator.isSafeHttpsUrl(it) }
       val intent =
         if (safeExternal != null && targetTab == null && targetMovieId == null) {
           Intent(Intent.ACTION_VIEW, Uri.parse(safeExternal))

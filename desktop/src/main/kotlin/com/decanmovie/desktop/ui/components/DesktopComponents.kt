@@ -50,7 +50,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.SystemUpdateAlt
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material3.Icon
@@ -143,9 +142,6 @@ fun WindowScope.DesktopWindowTitleBar(
   onSearchQueryChange: (String) -> Unit,
   onSubmitSearch: () -> Unit,
   onOpenLocalFile: () -> Unit,
-  hasUpdateAvailable: Boolean,
-  updateTag: String?,
-  onClickUpdateBadge: () -> Unit,
   isMaximized: Boolean,
   onMinimize: () -> Unit,
   onToggleMaximize: () -> Unit,
@@ -279,37 +275,6 @@ fun WindowScope.DesktopWindowTitleBar(
           }
         }
 
-        if (hasUpdateAvailable) {
-          Surface(
-            color = DecanDesktopColors.CrimsonContainer,
-            shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, DecanDesktopColors.Crimson),
-            modifier =
-              Modifier.height(34.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onClickUpdateBadge)
-                .testTag("desktop_update_badge"),
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 10.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Filled.SystemUpdateAlt,
-                contentDescription = "Update available",
-                tint = DecanDesktopColors.CrimsonBright,
-                modifier = Modifier.size(16.dp),
-              )
-              Text(
-                text = "Update ${updateTag ?: ""}".trim(),
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = DecanDesktopColors.CrimsonOnContainer,
-              )
-            }
-          }
-        }
-
         // Native-feeling Windows Caption Controls
         Row(
           verticalAlignment = Alignment.CenterVertically,
@@ -360,7 +325,6 @@ fun DesktopSidebarRail(
   currentDestination: DesktopDestination,
   activeDownloadCount: Int,
   watchlistCount: Int,
-  hasUpdateAvailable: Boolean,
   onSelectDestination: (DesktopDestination) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -403,7 +367,6 @@ fun DesktopSidebarRail(
             dest == DesktopDestination.DOWNLOADS && activeDownloadCount > 0 ->
               activeDownloadCount.toString()
             dest == DesktopDestination.WATCHLIST && watchlistCount > 0 -> watchlistCount.toString()
-            dest == DesktopDestination.SETTINGS && hasUpdateAvailable -> "NEW"
             else -> null
           }
 

@@ -6,16 +6,28 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.DownloadForOffline
@@ -36,6 +48,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -50,11 +63,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
@@ -93,7 +112,6 @@ import com.example.data.settings.PlaybackProgressStore
 import com.example.notifications.DecanNotificationManager
 import com.example.util.UrlValidator
 import com.example.ui.components.NotificationCenterSheet
-import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.LibraryScreen
@@ -102,12 +120,16 @@ import com.example.ui.screens.MovieDetailScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VerticalDramaPlayerScreen
+import com.example.ui.theme.AmberGold
+import com.example.ui.theme.CobaltBlue
+import com.example.ui.theme.CoralRose
+import com.example.ui.theme.MintEmerald
+import com.example.ui.theme.VioletIndigo
 import com.example.ui.viewmodel.DiscoverViewModel
 import com.example.ui.viewmodel.LibraryFilter
 import com.example.ui.viewmodel.LibraryUiState
 import com.example.ui.viewmodel.LibraryViewModel
 import com.example.ui.viewmodel.SearchViewModel
-import com.example.ui.viewmodel.UpdateViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
@@ -120,17 +142,18 @@ private enum class TopTab(
   val labelRes: Int,
   val selectedIcon: ImageVector,
   val unselectedIcon: ImageVector,
+  val accentColor: Color,
 ) {
-  DISCOVER("discover", R.string.nav_discover, Icons.Filled.LocalMovies, Icons.Outlined.LocalMovies),
-  SEARCH("search", R.string.nav_search, Icons.Filled.Search, Icons.Outlined.Search),
-  DOWNLOADS("downloads", R.string.nav_downloads, Icons.Filled.DownloadForOffline, Icons.Outlined.DownloadForOffline),
-  LIBRARY("library", R.string.nav_library, Icons.Filled.Bookmarks, Icons.Outlined.Bookmarks),
-  SETTINGS("settings", R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings),
+  DISCOVER("discover", R.string.nav_discover, Icons.Filled.LocalMovies, Icons.Outlined.LocalMovies, MintEmerald),
+  SEARCH("search", R.string.nav_search, Icons.Filled.Search, Icons.Outlined.Search, CobaltBlue),
+  DOWNLOADS("downloads", R.string.nav_downloads, Icons.Filled.DownloadForOffline, Icons.Outlined.DownloadForOffline, AmberGold),
+  LIBRARY("library", R.string.nav_library, Icons.Filled.Bookmarks, Icons.Outlined.Bookmarks, CoralRose),
+  SETTINGS("settings", R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, VioletIndigo),
 }
 
 private const val ROUTE_DETAIL = "detail/{movieId}"
 private const val ROUTE_PLAYER =
-  "player?movieId={movieId}&se={se}&ep={ep}&pos={pos}&localUri={localUri}&localTitle={localTitle}"
+  "player?movieId={movieId}&se={se}&ep={ep}&pos={pos}&localUri={localUri}&localTitle={localTitle}&seriesKey={seriesKey}&phoneFolderId={phoneFolderId}&safTreeUri={safTreeUri}&safDocId={safDocId}"
 private const val ROUTE_DRAMA_PLAYER =
   "drama_player?movieId={movieId}&se={se}&ep={ep}&pos={pos}"
 
@@ -143,8 +166,12 @@ private fun buildPlayerRoute(
   positionMs: Long = 0L,
   localUri: String = "",
   localTitle: String = "",
+  seriesKey: String = "",
+  phoneFolderId: String = "",
+  safTreeUri: String = "",
+  safDocId: String = "",
 ): String {
-  return "player?movieId=${Uri.encode(movieId)}&se=$season&ep=$episode&pos=$positionMs&localUri=${Uri.encode(localUri)}&localTitle=${Uri.encode(localTitle)}"
+  return "player?movieId=${Uri.encode(movieId)}&se=$season&ep=$episode&pos=$positionMs&localUri=${Uri.encode(localUri)}&localTitle=${Uri.encode(localTitle)}&seriesKey=${Uri.encode(seriesKey)}&phoneFolderId=${Uri.encode(phoneFolderId)}&safTreeUri=${Uri.encode(safTreeUri)}&safDocId=${Uri.encode(safDocId)}"
 }
 
 private fun buildDramaPlayerRoute(
@@ -246,13 +273,6 @@ private fun GuestDecanApp(
       key = "search_guest",
       factory = viewModelFactory { initializer { SearchViewModel(catalogRepository, settingsRepository) } },
     )
-  val updateViewModel: UpdateViewModel =
-    viewModel(
-      key = "updates_guest",
-      factory = viewModelFactory {
-        initializer { UpdateViewModel(settingsRepository = settingsRepository) }
-      },
-    )
 
   val localEntries by localLibraryStore.entries.collectAsStateWithLifecycle()
   var selectedLibraryFilter by remember { mutableStateOf(LibraryFilter.ALL) }
@@ -285,7 +305,6 @@ private fun GuestDecanApp(
     settingsRepository = settingsRepository,
     discoverViewModel = discoverViewModel,
     searchViewModel = searchViewModel,
-    updateViewModel = updateViewModel,
     libraryState = LibraryUiState.Success(localEntries),
     savedLibraryMap = savedLibraryMap,
     selectedLibraryFilter = selectedLibraryFilter,
@@ -363,13 +382,6 @@ private fun AuthenticatedDecanApp(
       key = "search_${user.uid}",
       factory = viewModelFactory { initializer { SearchViewModel(catalogRepository, settingsRepository) } },
     )
-  val updateViewModel: UpdateViewModel =
-    viewModel(
-      key = "updates_${user.uid}",
-      factory = viewModelFactory {
-        initializer { UpdateViewModel(settingsRepository = settingsRepository) }
-      },
-    )
   val libraryViewModel: LibraryViewModel =
     viewModel(
       key = user.uid,
@@ -436,7 +448,6 @@ private fun AuthenticatedDecanApp(
     settingsRepository = settingsRepository,
     discoverViewModel = discoverViewModel,
     searchViewModel = searchViewModel,
-    updateViewModel = updateViewModel,
     libraryState = libraryState,
     savedLibraryMap = savedLibraryMap,
     selectedLibraryFilter = selectedLibraryFilter,
@@ -462,7 +473,7 @@ private fun AuthenticatedDecanApp(
       libraryViewModel.restoreBackup(payload, settingsRepository, store)
     },
     onSignOut = {
-      settingsRepository.setSkippedSignIn(true)
+      settingsRepository.setSkippedSignIn(false)
       signOut(
         credentialManager = credentialManager,
         scope = scope,
@@ -485,7 +496,6 @@ private fun DecanMainShell(
   settingsRepository: AppSettingsRepository,
   discoverViewModel: DiscoverViewModel,
   searchViewModel: SearchViewModel,
-  updateViewModel: UpdateViewModel,
   libraryState: LibraryUiState,
   savedLibraryMap: Map<String, SavedMovieEntry>,
   selectedLibraryFilter: LibraryFilter,
@@ -511,11 +521,15 @@ private fun DecanMainShell(
 
   val discoverState by discoverViewModel.uiState.collectAsStateWithLifecycle()
   val searchState by searchViewModel.uiState.collectAsStateWithLifecycle()
-  val updateState by updateViewModel.uiState.collectAsStateWithLifecycle()
   val appSettings: AppSettings by settingsRepository.settings.collectAsStateWithLifecycle()
   val continueWatching by progressStore.items.collectAsStateWithLifecycle()
   val notifications by DecanNotificationManager.notifications.collectAsStateWithLifecycle()
   val unreadNotifications = remember(notifications) { notifications.count { !it.isRead } }
+
+  // Hoist screen scroll/navigation states so pressing Back from Player restores exact folder, season & scroll
+  val discoverListState = rememberLazyListState()
+  val searchGridState = rememberLazyGridState()
+  val offlineNavState = remember { OfflineLibraryNavState() }
 
   var showNotificationSheet by remember { mutableStateOf(false) }
 
@@ -550,32 +564,6 @@ private fun DecanMainShell(
 
   LaunchedEffect(Unit) {
     DecanNotificationManager.ensureInitialized(context)
-    if (!updateState.checkedOnce) {
-      updateViewModel.checkForUpdatesIfDue(appSettings.githubRepo)
-    }
-  }
-
-  // Trigger a release notification once per newly detected app update tag
-  LaunchedEffect(updateState.latestRelease, appSettings.enableReleaseNotifications) {
-    val latest = updateState.latestRelease
-    if (
-      latest != null &&
-        latest.isNewerThanCurrent &&
-        latest.tagName != appSettings.lastNotifiedReleaseTag
-    ) {
-      settingsRepository.markReleaseTagNotified(latest.tagName)
-      val posterHint =
-        discoverState.spotlight.firstOrNull()?.posterUrl
-          ?: discoverState.rankings.firstOrNull()?.posterUrl
-      DecanNotificationManager.notifyReleaseAvailable(
-        context = context,
-        tagName = latest.tagName,
-        releaseTitle = latest.title,
-        releaseUrl = latest.htmlUrl,
-        systemEnabled = appSettings.enableReleaseNotifications,
-        imageUrl = posterHint,
-      )
-    }
   }
 
   // Trigger one rich cinema spotlight notification per day when live feed loads
@@ -640,41 +628,92 @@ private fun DecanMainShell(
       contentWindowInsets = WindowInsets(0, 0, 0, 0),
       bottomBar = {
         if (showTopLevelNav && !useNavRail) {
-          NavigationBar(
-            containerColor = MaterialTheme.colorScheme.surface,
-            windowInsets = WindowInsets.navigationBars,
-          ) {
-            TopTab.entries.forEach { tab ->
-              val selected = currentRoute == tab.route
-              val label = stringResource(tab.labelRes)
-              NavigationBarItem(
-                selected = selected,
-                onClick = { navigateTopTab(tab) },
-                icon = {
-                  BadgedBox(
-                    badge = {
-                      if (tab == TopTab.SETTINGS && updateState.hasUpdate) {
-                        Badge(containerColor = MaterialTheme.colorScheme.secondary)
+          Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .height(2.dp)
+                  .background(
+                    Brush.horizontalGradient(
+                      colors = TopTab.entries.map { it.accentColor }
+                    )
+                  )
+            )
+            NavigationBar(
+              containerColor = Color(0xFF10131A),
+              tonalElevation = 4.dp,
+              windowInsets = WindowInsets.navigationBars,
+            ) {
+              TopTab.entries.forEach { tab ->
+                val selected = currentRoute == tab.route
+                val label = stringResource(tab.labelRes)
+                val accent = tab.accentColor
+                NavigationBarItem(
+                  selected = selected,
+                  onClick = { navigateTopTab(tab) },
+                  icon = {
+                    val iconNode: @Composable () -> Unit = {
+                      Box(
+                        contentAlignment = Alignment.Center,
+                        modifier =
+                          Modifier.clip(RoundedCornerShape(8.dp))
+                            .then(
+                              if (selected) {
+                                Modifier.background(accent.copy(alpha = 0.16f))
+                                  .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                              } else {
+                                Modifier
+                              }
+                            )
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                      ) {
+                        Icon(
+                          imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                          contentDescription = label,
+                          tint = if (selected) accent else accent.copy(alpha = 0.62f),
+                          modifier = Modifier.size(21.dp),
+                        )
                       }
                     }
-                  ) {
-                    Icon(
-                      imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                      contentDescription = label,
+                    if (tab == TopTab.LIBRARY && unreadNotifications > 0) {
+                      BadgedBox(
+                        badge = {
+                          Badge(
+                            containerColor = CoralRose,
+                            contentColor = Color.White,
+                          ) {
+                            Text(unreadNotifications.coerceAtMost(9).toString())
+                          }
+                        }
+                      ) {
+                        iconNode()
+                      }
+                    } else {
+                      iconNode()
+                    }
+                  },
+                  label = {
+                    Text(
+                      text = label,
+                      style =
+                        MaterialTheme.typography.labelMedium.copy(
+                          fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        ),
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
                     )
-                  }
-                },
-                label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                colors =
-                  NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.onPrimary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primary,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                  ),
-                modifier = Modifier.testTag("nav_tab_${tab.route}"),
-              )
+                  },
+                  colors =
+                    NavigationBarItemDefaults.colors(
+                      selectedIconColor = accent,
+                      selectedTextColor = accent,
+                      indicatorColor = Color.Transparent,
+                      unselectedIconColor = accent.copy(alpha = 0.62f),
+                      unselectedTextColor = Color(0xFF94A0B4),
+                    ),
+                  modifier = Modifier.testTag("nav_tab_${tab.route}"),
+                )
+              }
             }
           }
         }
@@ -682,34 +721,69 @@ private fun DecanMainShell(
     ) { innerPadding ->
       Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
         if (showTopLevelNav && useNavRail) {
-          NavigationRail(
-            containerColor = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
-          ) {
-            TopTab.entries.forEach { tab ->
-              val selected = currentRoute == tab.route
-              val label = stringResource(tab.labelRes)
-              NavigationRailItem(
-                selected = selected,
-                onClick = { navigateTopTab(tab) },
-                icon = {
-                  BadgedBox(
-                    badge = {
-                      if (tab == TopTab.SETTINGS && updateState.hasUpdate) {
-                        Badge(containerColor = MaterialTheme.colorScheme.secondary)
-                      }
+          Row(modifier = Modifier.fillMaxHeight()) {
+            NavigationRail(
+              containerColor = Color(0xFF10131A),
+              modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
+            ) {
+              Spacer(modifier = Modifier.height(8.dp))
+              TopTab.entries.forEach { tab ->
+                val selected = currentRoute == tab.route
+                val label = stringResource(tab.labelRes)
+                val accent = tab.accentColor
+                NavigationRailItem(
+                  selected = selected,
+                  onClick = { navigateTopTab(tab) },
+                  icon = {
+                    Box(
+                      contentAlignment = Alignment.Center,
+                      modifier =
+                        Modifier.clip(RoundedCornerShape(8.dp))
+                          .then(
+                            if (selected) {
+                              Modifier.background(accent.copy(alpha = 0.18f))
+                                .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                            } else {
+                              Modifier
+                            }
+                          )
+                          .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                      Icon(
+                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                        contentDescription = label,
+                        tint = if (selected) accent else accent.copy(alpha = 0.65f),
+                      )
                     }
-                  ) {
-                    Icon(
-                      imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                      contentDescription = label,
+                  },
+                  label = {
+                    Text(
+                      text = label,
+                      fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     )
-                  }
-                },
-                label = { Text(label) },
-                modifier = Modifier.testTag("rail_tab_${tab.route}"),
-              )
+                  },
+                  colors =
+                    NavigationRailItemDefaults.colors(
+                      selectedIconColor = accent,
+                      selectedTextColor = accent,
+                      indicatorColor = Color.Transparent,
+                      unselectedIconColor = accent.copy(alpha = 0.65f),
+                      unselectedTextColor = Color(0xFF94A0B4),
+                    ),
+                  modifier = Modifier.testTag("rail_tab_${tab.route}"),
+                )
+              }
             }
+            Box(
+              modifier =
+                Modifier.fillMaxHeight()
+                  .width(2.dp)
+                  .background(
+                    Brush.verticalGradient(
+                      colors = TopTab.entries.map { it.accentColor }
+                    )
+                  )
+            )
           }
         }
 
@@ -734,6 +808,45 @@ private fun DecanMainShell(
             }
           }
 
+          fun openContinueWatching(cw: com.example.data.settings.ContinueWatchingEntry) {
+            if (cw.localUri.isNotBlank()) {
+              navController.navigate(
+                buildPlayerRoute(
+                  movieId = cw.movieId,
+                  season = cw.season,
+                  episode = cw.episode,
+                  positionMs = cw.positionMs,
+                  localUri = cw.localUri,
+                  localTitle = cw.title,
+                )
+              )
+            } else {
+              val cachedMovie = catalogRepository.getCachedMovie(cw.movieId)
+              val isDrama =
+                DramaExperienceDetector.isEpisodicDrama(cachedMovie) ||
+                  cw.mediaType.equals("Drama", ignoreCase = true)
+              if (isDrama && cw.season > 0 && cw.episode > 0) {
+                navController.navigate(
+                  buildDramaPlayerRoute(
+                    movieId = cw.movieId,
+                    season = cw.season,
+                    episode = cw.episode,
+                    positionMs = cw.positionMs,
+                  )
+                )
+              } else {
+                navController.navigate(
+                  buildPlayerRoute(
+                    movieId = cw.movieId,
+                    season = cw.season,
+                    episode = cw.episode,
+                    positionMs = cw.positionMs,
+                  )
+                )
+              }
+            }
+          }
+
           NavHost(
             navController = navController,
             startDestination = TopTab.DISCOVER.route,
@@ -741,11 +854,11 @@ private fun DecanMainShell(
             composable(TopTab.DISCOVER.route) {
               DiscoverScreen(
                 uiState = discoverState,
-                updateState = updateState,
                 savedLibraryMap = savedLibraryMap,
                 continueWatching = continueWatching,
                 unreadNotifications = unreadNotifications,
                 reducedMotion = appSettings.reducedMotion,
+                listState = discoverListState,
                 onRefresh = discoverViewModel::refreshCatalog,
                 onSelectMediaFilter = discoverViewModel::selectMediaFilter,
                 onSelectGenre = discoverViewModel::selectGenre,
@@ -754,44 +867,7 @@ private fun DecanMainShell(
                 onSelectAnimeSort = discoverViewModel::selectAnimeSort,
                 onOpenMovie = { movie -> openDirectStream(movie) },
                 onPlayMovie = { movie -> openDirectStream(movie) },
-                onResumeWatching = { cw ->
-                  if (cw.localUri.isNotBlank()) {
-                    navController.navigate(
-                      buildPlayerRoute(
-                        movieId = cw.movieId,
-                        season = cw.season,
-                        episode = cw.episode,
-                        positionMs = cw.positionMs,
-                        localUri = cw.localUri,
-                        localTitle = cw.title,
-                      )
-                    )
-                  } else {
-                    val cachedMovie = catalogRepository.getCachedMovie(cw.movieId)
-                    val isDrama =
-                      DramaExperienceDetector.isEpisodicDrama(cachedMovie) ||
-                        cw.mediaType.equals("Drama", ignoreCase = true)
-                    if (isDrama && cw.season > 0 && cw.episode > 0) {
-                      navController.navigate(
-                        buildDramaPlayerRoute(
-                          movieId = cw.movieId,
-                          season = cw.season,
-                          episode = cw.episode,
-                          positionMs = cw.positionMs,
-                        )
-                      )
-                    } else {
-                      navController.navigate(
-                        buildPlayerRoute(
-                          movieId = cw.movieId,
-                          season = cw.season,
-                          episode = cw.episode,
-                          positionMs = cw.positionMs,
-                        )
-                      )
-                    }
-                  }
-                },
+                onResumeWatching = ::openContinueWatching,
                 onMarkContinueWatchingWatched = { cw ->
                   progressStore.markAsWatched(
                     movieId = cw.movieId,
@@ -839,19 +915,25 @@ private fun DecanMainShell(
                 onResetAllFilters = searchViewModel::resetAllFilters,
                 onOpenMovie = { movie -> openDirectStream(movie) },
                 onToggleWatchlist = onToggleQuickWatchlist,
+                gridState = searchGridState,
                 modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
               )
             }
 
             composable(TopTab.DOWNLOADS.route) {
+              val forYouRecommendations =
+                remember(discoverState.rankings, discoverState.allMovies) {
+                  (discoverState.rankings + discoverState.allMovies).distinctBy { it.id }.take(12)
+                }
               DownloadsScreen(
                 storageLocation = appSettings.storageLocation,
                 progressStore = progressStore,
+                navState = offlineNavState,
                 onChangeStorageLocation = settingsRepository::setStorageLocation,
                 onPlayLocalFile = { localUri, title ->
                   navController.navigate(buildPlayerRoute(localUri = localUri, localTitle = title))
                 },
-                onPlayDownloadedTask = { task, resumeMs ->
+                onPlayDownloadedTask = { task, resumeMs, seriesKey ->
                   navController.navigate(
                     buildPlayerRoute(
                       movieId = task.movieId,
@@ -860,11 +942,27 @@ private fun DecanMainShell(
                       positionMs = resumeMs,
                       localUri = task.localUri.orEmpty(),
                       localTitle = task.title,
+                      seriesKey = seriesKey.orEmpty(),
+                    )
+                  )
+                },
+                onPlayPhoneVideo = { video, resumeMs, _ ->
+                  val safLast = offlineNavState.safBreadcrumbs.lastOrNull()
+                  navController.navigate(
+                    buildPlayerRoute(
+                      positionMs = resumeMs,
+                      localUri = video.contentUri,
+                      localTitle = video.title,
+                      phoneFolderId = if (safLast == null) offlineNavState.activePhoneFolderId.orEmpty() else "",
+                      safTreeUri = safLast?.treeUri.orEmpty(),
+                      safDocId = safLast?.documentId.orEmpty(),
                     )
                   )
                 },
                 onExploreMovies = { navigateTopTab(TopTab.DISCOVER) },
                 onNotify = onNotify,
+                forYouMovies = forYouRecommendations,
+                onOpenForYouMovie = { movie -> openDirectStream(movie) },
                 modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
               )
             }
@@ -896,6 +994,10 @@ private fun DecanMainShell(
                 onSignOut = { onSignOut?.invoke() },
                 onAuthSuccess = onAuthSuccess,
                 onAuthError = onNotify,
+                continueWatching = continueWatching,
+                unreadNotifications = unreadNotifications,
+                onResumeContinueWatching = ::openContinueWatching,
+                onOpenNotifications = { showNotificationSheet = true },
                 modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
               )
             }
@@ -904,7 +1006,6 @@ private fun DecanMainShell(
               val watchlistCount = (libraryState as? LibraryUiState.Success)?.entries?.size ?: 0
               SettingsScreen(
                 appSettings = appSettings,
-                updateState = updateState,
                 isFirebaseConfigured = isFirebaseConfigured,
                 isSignedIn = isSignedIn,
                 userDisplayName = userDisplayName,
@@ -949,9 +1050,7 @@ private fun DecanMainShell(
                     .onFailure { err -> onNotify(err.message ?: "Invalid backup JSON file") }
                 },
                 onSetEnableDownloadNotifications = settingsRepository::setEnableDownloadNotifications,
-                onSetEnableReleaseNotifications = settingsRepository::setEnableReleaseNotifications,
                 onSetEnableTrendingNotifications = settingsRepository::setEnableTrendingNotifications,
-                onSetAutoCheckUpdates = settingsRepository::setAutoCheckUpdates,
                 onSendTestNotification = {
                   val topPick =
                     discoverState.rankings.firstOrNull { it.posterUrl.isNotBlank() }
@@ -973,30 +1072,11 @@ private fun DecanMainShell(
                       context = context,
                       movieTitle = "Decan Cinema Spotlight",
                       movieId = "",
-                      subtitle = "Notifications are active for downloads, updates, and top picks.",
+                      subtitle = "Notifications are active for downloads and top picks.",
                       systemEnabled = appSettings.enableTrendingNotifications,
                     )
                     onNotify("Sent test cinema alert")
                   }
-                },
-                onCheckUpdates = {
-                  updateViewModel.checkForUpdates(appSettings.githubRepo, manualTrigger = true)
-                },
-                onDownloadInstallUpdate = { asset, fallbackUrl, tag ->
-                  if (asset != null) {
-                    updateViewModel.downloadAndInstallApk(
-                      context = context,
-                      apkUrl = asset.downloadUrl,
-                      fallbackWebUrl = fallbackUrl,
-                      versionTag = tag,
-                      expectedSha256 = asset.sha256,
-                      autoLaunchInstaller = true,
-                      onNotify = onNotify,
-                    )
-                  }
-                },
-                onInstallDownloadedApk = { path ->
-                  updateViewModel.launchApkInstaller(context, java.io.File(path), onNotify)
                 },
                 onNotify = onNotify,
                 modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
@@ -1075,6 +1155,22 @@ private fun DecanMainShell(
                     type = NavType.StringType
                     defaultValue = ""
                   },
+                  navArgument("seriesKey") {
+                    type = NavType.StringType
+                    defaultValue = ""
+                  },
+                  navArgument("phoneFolderId") {
+                    type = NavType.StringType
+                    defaultValue = ""
+                  },
+                  navArgument("safTreeUri") {
+                    type = NavType.StringType
+                    defaultValue = ""
+                  },
+                  navArgument("safDocId") {
+                    type = NavType.StringType
+                    defaultValue = ""
+                  },
                 ),
             ) { entry ->
               val rawMovieId = entry.arguments?.getString("movieId").orEmpty()
@@ -1083,12 +1179,20 @@ private fun DecanMainShell(
               val pos = entry.arguments?.getLong("pos") ?: 0L
               val rawLocalUri = entry.arguments?.getString("localUri").orEmpty()
               val rawLocalTitle = entry.arguments?.getString("localTitle").orEmpty()
+              val rawSeriesKey = entry.arguments?.getString("seriesKey").orEmpty()
+              val rawPhoneFolderId = entry.arguments?.getString("phoneFolderId").orEmpty()
+              val rawSafTreeUri = entry.arguments?.getString("safTreeUri").orEmpty()
+              val rawSafDocId = entry.arguments?.getString("safDocId").orEmpty()
 
               val decodedMovieId = remember(rawMovieId) { Uri.decode(rawMovieId) }
               val decodedLocalUri =
                 remember(rawLocalUri) { Uri.decode(rawLocalUri).takeIf { it.isNotBlank() } }
               val decodedLocalTitle =
                 remember(rawLocalTitle) { Uri.decode(rawLocalTitle).takeIf { it.isNotBlank() } }
+              val decodedSeriesKey = remember(rawSeriesKey) { Uri.decode(rawSeriesKey) }
+              val decodedPhoneFolderId = remember(rawPhoneFolderId) { Uri.decode(rawPhoneFolderId) }
+              val decodedSafTreeUri = remember(rawSafTreeUri) { Uri.decode(rawSafTreeUri) }
+              val decodedSafDocId = remember(rawSafDocId) { Uri.decode(rawSafDocId) }
 
               MediaPlayerScreen(
                 movieId = decodedMovieId,
@@ -1097,6 +1201,10 @@ private fun DecanMainShell(
                 initialPositionMs = pos,
                 localPlayUri = decodedLocalUri,
                 localTitle = decodedLocalTitle,
+                offlineSeriesKey = decodedSeriesKey,
+                phoneFolderId = decodedPhoneFolderId,
+                safTreeUri = decodedSafTreeUri,
+                safDocId = decodedSafDocId,
                 savedEntry =
                   savedLibraryMap[decodedMovieId] ?: savedLibraryMap[Movie.sanitizeId(decodedMovieId)],
                 savedLibraryMap = savedLibraryMap,
@@ -1182,36 +1290,6 @@ private fun DecanMainShell(
         }
       }
     }
-  }
-
-  if (updateState.showUpdateDialog && updateState.hasUpdate) {
-    UpdateAvailableDialog(
-      updateState = updateState,
-      onDownloadUpdate = { asset, release ->
-        if (asset != null) {
-          updateViewModel.downloadAndInstallApk(
-            context = context,
-            apkUrl = asset.downloadUrl,
-            fallbackWebUrl = release.htmlUrl,
-            versionTag = release.tagName,
-            expectedSha256 = asset.sha256,
-            autoLaunchInstaller = false,
-            onNotify = onNotify,
-          )
-        } else {
-          UrlValidator.openExternalUrl(
-            context = context,
-            rawUrl = release.htmlUrl,
-            requireGitHubUpdateHost = true,
-          ).onFailure { onNotify(it.message ?: "Could not open release page") }
-        }
-      },
-      onInstallUpdate = { apkPath ->
-        updateViewModel.launchApkInstaller(context, java.io.File(apkPath), onNotify)
-      },
-      onLater = { updateViewModel.dismissUpdatePrompt() },
-      onNotify = onNotify,
-    )
   }
 
   if (showNotificationSheet) {

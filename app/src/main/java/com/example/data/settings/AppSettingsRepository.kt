@@ -44,14 +44,8 @@ data class AppSettings(
   val includeSubtitlesInBatch: Boolean = true,
   val storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
   val enableDownloadNotifications: Boolean = true,
-  val enableReleaseNotifications: Boolean = true,
   val enableTrendingNotifications: Boolean = true,
-  val lastNotifiedReleaseTag: String = "",
-  val githubRepo: String = DEFAULT_GITHUB_REPO,
   val skippedSignIn: Boolean = false,
-  val autoCheckUpdates: Boolean = true,
-  val lastUpdateCheckMs: Long = 0L,
-  val dismissedReleaseTag: String = "",
   val cacheBudgetMb: Int = MediaResourceCacheManager.DEFAULT_CACHE_BUDGET_MB,
   val recentSearches: List<String> = emptyList(),
   val subtitleFontScale: Float = 1.0f,
@@ -61,19 +55,7 @@ data class AppSettings(
   val reducedMotion: Boolean = false,
 ) {
   companion object {
-    const val DEFAULT_GITHUB_REPO = "lennymuriuki/decan-movir"
-    private const val LEGACY_GITHUB_REPO = "lennymuriuki4/decan-movir"
-    const val UPDATE_CHECK_COOLDOWN_MS = 6L * 3600L * 1000L
     const val MAX_RECENT_SEARCHES = 10
-
-    internal fun normalizeRepoSlug(raw: String?): String {
-      val clean = raw?.trim().orEmpty().removePrefix("https://github.com/").trim('/')
-      return when {
-        clean.isBlank() -> DEFAULT_GITHUB_REPO
-        clean.equals(LEGACY_GITHUB_REPO, ignoreCase = true) -> DEFAULT_GITHUB_REPO
-        else -> clean
-      }
-    }
   }
 }
 
@@ -92,11 +74,6 @@ class AppSettingsRepository(context: Context) {
     if (rawStorageName != storage.name) {
       prefs.edit().putString(KEY_STORAGE_LOCATION, storage.name).apply()
     }
-    val storedRepo = prefs.getString(KEY_GITHUB_REPO, null)
-    val normalizedRepo = AppSettings.normalizeRepoSlug(storedRepo)
-    if (storedRepo != normalizedRepo) {
-      prefs.edit().putString(KEY_GITHUB_REPO, normalizedRepo).apply()
-    }
     val budgetMb =
       MediaResourceCacheManager.normalizeBudgetMb(
         prefs.getInt(KEY_CACHE_BUDGET_MB, MediaResourceCacheManager.DEFAULT_CACHE_BUDGET_MB)
@@ -112,14 +89,8 @@ class AppSettingsRepository(context: Context) {
       includeSubtitlesInBatch = prefs.getBoolean(KEY_BATCH_SUBS, true),
       storageLocation = storage,
       enableDownloadNotifications = prefs.getBoolean(KEY_NOTIF_DOWNLOADS, true),
-      enableReleaseNotifications = prefs.getBoolean(KEY_NOTIF_RELEASES, true),
       enableTrendingNotifications = prefs.getBoolean(KEY_NOTIF_TRENDING, true),
-      lastNotifiedReleaseTag = prefs.getString(KEY_LAST_NOTIFIED_TAG, "").orEmpty(),
-      githubRepo = normalizedRepo,
       skippedSignIn = prefs.getBoolean(KEY_SKIPPED_SIGN_IN, false),
-      autoCheckUpdates = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true),
-      lastUpdateCheckMs = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L),
-      dismissedReleaseTag = prefs.getString(KEY_DISMISSED_RELEASE_TAG, "").orEmpty(),
       cacheBudgetMb = budgetMb,
       recentSearches = readRecentSearches(),
       subtitleFontScale = prefs.getFloat(KEY_SUBTITLE_FONT_SCALE, 1.0f).coerceIn(0.75f, 1.8f),
@@ -199,63 +170,15 @@ class AppSettingsRepository(context: Context) {
     _settings.update { it.copy(enableDownloadNotifications = enabled) }
   }
 
-  fun setEnableReleaseNotifications(enabled: Boolean) {
-    prefs.edit().putBoolean(KEY_NOTIF_RELEASES, enabled).apply()
-    _settings.update { it.copy(enableReleaseNotifications = enabled) }
-  }
-
   fun setEnableTrendingNotifications(enabled: Boolean) {
     prefs.edit().putBoolean(KEY_NOTIF_TRENDING, enabled).apply()
     _settings.update { it.copy(enableTrendingNotifications = enabled) }
-  }
-
-  fun markReleaseTagNotified(tagName: String) {
-    prefs.edit().putString(KEY_LAST_NOTIFIED_TAG, tagName).apply()
-    _settings.update { it.copy(lastNotifiedReleaseTag = tagName) }
-  }
-
-  fun setGithubRepo(repo: String) {
-    val finalRepo = AppSettings.normalizeRepoSlug(repo)
-    prefs.edit().putString(KEY_GITHUB_REPO, finalRepo).apply()
-    _settings.update { it.copy(githubRepo = finalRepo) }
   }
 
   fun setSkippedSignIn(skipped: Boolean) {
     prefs.edit().putBoolean(KEY_SKIPPED_SIGN_IN, skipped).apply()
     _settings.update { it.copy(skippedSignIn = skipped) }
   }
-
-  fun setAutoCheckUpdates(enabled: Boolean) {
-    prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, enabled).apply()
-    _settings.update { it.copy(autoCheckUpdates = enabled) }
-  }
-
-  fun markUpdateCheckedNow(nowMs: Long = System.currentTimeMillis()) {
-    prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_MS, nowMs).apply()
-    _settings.update { it.copy(lastUpdateCheckMs = nowMs) }
-  }
-
-  fun shouldAutoCheckUpdates(
-    nowMs: Long = System.currentTimeMillis(),
-    cooldownMs: Long = AppSettings.UPDATE_CHECK_COOLDOWN_MS,
-  ): Boolean {
-    val cur = _settings.value
-    if (!cur.autoCheckUpdates) return false
-    if (cur.lastUpdateCheckMs <= 0L) return true
-    return (nowMs - cur.lastUpdateCheckMs) >= cooldownMs
-  }
-
-  fun dismissReleaseDialogForTag(tagName: String) {
-    prefs.edit().putString(KEY_DISMISSED_RELEASE_TAG, tagName).apply()
-    _settings.update { it.copy(dismissedReleaseTag = tagName) }
-  }
-
-  fun saveCachedReleaseJson(json: String) {
-    prefs.edit().putString(KEY_CACHED_RELEASE_JSON, json).apply()
-  }
-
-  fun getCachedReleaseJson(): String? =
-    prefs.getString(KEY_CACHED_RELEASE_JSON, null)?.takeIf { it.isNotBlank() }
 
   fun setCacheBudgetMb(budgetMb: Int) {
     val normalized = MediaResourceCacheManager.normalizeBudgetMb(budgetMb)
@@ -323,15 +246,8 @@ class AppSettingsRepository(context: Context) {
     const val KEY_BATCH_SUBS = "include_batch_subs"
     const val KEY_STORAGE_LOCATION = "download_storage_location"
     const val KEY_NOTIF_DOWNLOADS = "notif_downloads"
-    const val KEY_NOTIF_RELEASES = "notif_releases"
     const val KEY_NOTIF_TRENDING = "notif_trending"
-    const val KEY_LAST_NOTIFIED_TAG = "last_notified_tag"
-    const val KEY_GITHUB_REPO = "github_repo"
     const val KEY_SKIPPED_SIGN_IN = "skipped_sign_in"
-    const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
-    const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
-    const val KEY_DISMISSED_RELEASE_TAG = "dismissed_release_tag"
-    const val KEY_CACHED_RELEASE_JSON = "cached_release_json"
     const val KEY_CACHE_BUDGET_MB = "cache_budget_mb"
     const val KEY_RECENT_SEARCHES = "recent_searches_json"
     const val KEY_SUBTITLE_FONT_SCALE = "subtitle_font_scale"

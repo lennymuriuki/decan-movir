@@ -11,7 +11,6 @@ import javax.imageio.ImageIO
 class DesktopTrayAndNotifier(
   private val onRestoreWindow: () -> Unit,
   private val onOpenDownloads: () -> Unit,
-  private val onCheckUpdates: () -> Unit,
   private val onQuitApp: () -> Unit,
 ) {
   private var trayIcon: TrayIcon? = null
@@ -29,11 +28,9 @@ class DesktopTrayAndNotifier(
       val popup = PopupMenu()
       val openItem = MenuItem("Open Decan Movie").apply { addActionListener { onRestoreWindow() } }
       val downloadsItem = MenuItem("Downloads").apply { addActionListener { onRestoreWindow(); onOpenDownloads() } }
-      val updateItem = MenuItem("Check for Updates").apply { addActionListener { onRestoreWindow(); onCheckUpdates() } }
       val exitItem = MenuItem("Exit Decan Movie").apply { addActionListener { onQuitApp() } }
       popup.add(openItem)
       popup.add(downloadsItem)
-      popup.add(updateItem)
       popup.addSeparator()
       popup.add(exitItem)
 

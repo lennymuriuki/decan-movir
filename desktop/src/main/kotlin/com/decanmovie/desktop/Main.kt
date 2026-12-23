@@ -61,7 +61,6 @@ import com.decanmovie.desktop.ui.screens.HomeScreen
 import com.decanmovie.desktop.ui.screens.MovieDetailScreen
 import com.decanmovie.desktop.ui.screens.SearchScreen
 import com.decanmovie.desktop.ui.screens.SettingsScreen
-import com.decanmovie.desktop.ui.screens.UpdateAvailableDialog
 import com.decanmovie.desktop.ui.screens.WatchlistScreen
 import com.decanmovie.desktop.ui.theme.DecanDesktopColors
 import com.decanmovie.desktop.ui.theme.DecanDesktopTheme
@@ -82,10 +81,6 @@ fun main(args: Array<String>) = application {
       onOpenDownloads = {
         isWindowVisible = true
         controllerRef?.navigateTo(DesktopDestination.DOWNLOADS)
-      },
-      onCheckUpdates = {
-        isWindowVisible = true
-        controllerRef?.checkForUpdates(manual = true)
       },
       onQuitApp = {
         controllerRef?.shutdown()
@@ -155,7 +150,6 @@ fun main(args: Array<String>) = application {
     }
 
     val searchState by controller.searchState.collectAsState()
-    val updateState by controller.updateState.collectAsState()
 
     DecanDesktopTheme {
       DecanDesktopShell(
@@ -175,9 +169,6 @@ fun main(args: Array<String>) = application {
                 controller.executeSearch()
               },
               onOpenLocalFile = { controller.pickAndPlayLocalFile() },
-              hasUpdateAvailable = updateState.hasUpdate,
-              updateTag = updateState.latestRelease?.tagName,
-              onClickUpdateBadge = { controller.openUpdateDialog() },
               isMaximized = windowState.placement == WindowPlacement.Maximized,
               onMinimize = { windowState.isMinimized = true },
               onToggleMaximize = {
@@ -220,7 +211,6 @@ fun DecanDesktopShell(
   val animeState by controller.animeState.collectAsState()
   val dramasState by controller.dramasState.collectAsState()
   val searchState by controller.searchState.collectAsState()
-  val updateState by controller.updateState.collectAsState()
   val bannerMessage by controller.bannerMessage.collectAsState()
 
   val settings by controller.storage.settings.collectAsState()
@@ -251,7 +241,6 @@ fun DecanDesktopShell(
             currentDestination = destination,
             activeDownloadCount = activeDownloadsCount,
             watchlistCount = watchlist.size,
-            hasUpdateAvailable = updateState.hasUpdate,
             onSelectDestination = { controller.navigateTo(it) },
           )
         }
@@ -401,13 +390,8 @@ fun DecanDesktopShell(
             DesktopDestination.SETTINGS ->
               SettingsScreen(
                 settings = settings,
-                updateState = updateState,
                 onUpdateSettings = { transform -> controller.storage.updateSettings(transform) },
                 onChooseDownloadFolder = { controller.chooseDownloadFolder() },
-                onCheckUpdates = { controller.checkForUpdates(manual = true) },
-                onDownloadUpdate = { asset, url, tag -> controller.downloadWindowsUpdate(asset, url, tag) },
-                onInstallUpdate = { controller.installDownloadedUpdate() },
-                onOpenUpdateDialog = { controller.openUpdateDialog() },
               )
           }
 
@@ -496,14 +480,5 @@ fun DecanDesktopShell(
       }
     }
 
-    if (updateState.showUpdateDialog && updateState.latestRelease != null) {
-      UpdateAvailableDialog(
-        updateState = updateState,
-        preferPortable = settings.preferPortableUpdates,
-        onDismiss = { controller.dismissUpdateDialog() },
-        onDownload = { asset, url, tag -> controller.downloadWindowsUpdate(asset, url, tag) },
-        onInstall = { controller.installDownloadedUpdate() },
-      )
-    }
   }
 }

@@ -16,11 +16,11 @@ import androidx.core.view.WindowCompat
 private val CinemaDarkColorScheme =
   darkColorScheme(
     primary = SkyBlue,
-    onPrimary = Color(0xFF002438),
+    onPrimary = Color(0xFF051812),
     primaryContainer = SkyBlueContainer,
     onPrimaryContainer = SkyBlueOnContainer,
     secondary = CobaltBlue,
-    onSecondary = Color(0xFF061E3E),
+    onSecondary = Color(0xFF041C2B),
     secondaryContainer = CobaltBlueContainer,
     onSecondaryContainer = CobaltBlueOnContainer,
     tertiary = OceanSky,
@@ -70,11 +70,11 @@ private val CinemaLightColorScheme =
 
 val DecanShapes =
   Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(10.dp),
+    large = RoundedCornerShape(14.dp),
+    extraLarge = RoundedCornerShape(18.dp),
   )
 
 @Composable

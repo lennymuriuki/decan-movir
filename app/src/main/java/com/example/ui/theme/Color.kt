@@ -2,31 +2,38 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Cinema Obsidian & Sky Blue Dark Palette
-val CinemaObsidian = Color(0xFF0A0E17)
-val CinemaObsidianDeep = Color(0xFF06080E)
-val CinemaSurface = Color(0xFF111827)
-val CinemaSurfaceHigh = Color(0xFF192234)
-val CinemaSurfaceHighest = Color(0xFF222E45)
+// Deep Matte Obsidian-Charcoal & Multi-Accent Material 3 Cinema Palette
+val CinemaObsidian = Color(0xFF0E1015)
+val CinemaObsidianDeep = Color(0xFF090B0F)
+val CinemaSurface = Color(0xFF14171D)
+val CinemaSurfaceHigh = Color(0xFF1C1F27)
+val CinemaSurfaceHighest = Color(0xFF252A34)
 
-val SkyBlue = Color(0xFF38BDF8)
-val SkyBlueContainer = Color(0xFF0C3C5E)
-val SkyBlueOnContainer = Color(0xFFC8ECFF)
+val MintEmerald = Color(0xFF2EE59D)
+val AquaCyan = Color(0xFF1CE4D0)
+val AmberGold = Color(0xFFF59E0B)
+val CoralRose = Color(0xFFFB7185)
+val VioletIndigo = Color(0xFFA78BFA)
+val EmeraldJade = Color(0xFF10B981)
 
-val CobaltBlue = Color(0xFF60A5FA)
-val CobaltBlueContainer = Color(0xFF173660)
-val CobaltBlueOnContainer = Color(0xFFD6E7FF)
+val SkyBlue = Color(0xFF2EE59D)
+val SkyBlueContainer = Color(0xFF122C27)
+val SkyBlueOnContainer = Color(0xFFB5F7DC)
 
-val OceanSky = Color(0xFF0EA5E9)
-val OceanSkyContainer = Color(0xFF0A3854)
+val CobaltBlue = Color(0xFF38BDF8)
+val CobaltBlueContainer = Color(0xFF12283A)
+val CobaltBlueOnContainer = Color(0xFFC8ECFF)
+
+val OceanSky = Color(0xFF1CC6E8)
+val OceanSkyContainer = Color(0xFF0E2B36)
 val OceanSkyOnContainer = Color(0xFFBFE9FF)
 
-val CinemaErrorRed = Color(0xFFEF4444)
+val CinemaErrorRed = Color(0xFFF87171)
 
-val CinemaMist = Color(0xFFF3F6FC)
-val CinemaSlate = Color(0xFF9BA9C4)
-val CinemaOutline = Color(0xFF2F3D57)
-val CinemaOutlineVariant = Color(0xFF1F293D)
+val CinemaMist = Color(0xFFF4F6FA)
+val CinemaSlate = Color(0xFF8E95A3)
+val CinemaOutline = Color(0xFF2D323E)
+val CinemaOutlineVariant = Color(0xFF20242D)
 
 // Crisp Sky Blue Light Palette
 val CinemaIvory = Color(0xFFF5F9FF)
@@ -34,8 +41,7 @@ val CinemaPaper = Color(0xFFEAF2FC)
 val CinemaPaperHigh = Color(0xFFDFEAFA)
 val CinemaInk = Color(0xFF0F172A)
 val CinemaInkMuted = Color(0xFF475569)
-val SkyBlueAccentLight = Color(0xFF0284C7)
-val SkyBlueContainerLight = Color(0xFFD0EEFF)
-val CobaltAccentLight = Color(0xFF2563EB)
-val CobaltContainerLight = Color(0xFFDBEAFE)
-
+val SkyBlueAccentLight = Color(0xFF0D9488)
+val SkyBlueContainerLight = Color(0xFFCCFBF1)
+val CobaltAccentLight = Color(0xFF0284C7)
+val CobaltContainerLight = Color(0xFFD0EEFF)

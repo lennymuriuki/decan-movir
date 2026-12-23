@@ -2,16 +2,14 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.app.DownloadManager
-import android.graphics.Bitmap
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,47 +25,48 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.DoneAll
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PermMedia
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,58 +74,125 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.data.download.DownloadFolderSummary
 import com.example.data.download.DownloadTaskInfo
+import com.example.data.download.OfflineEpisodeItem
+import com.example.data.download.OfflineSeriesHierarchy
+import com.example.data.download.OfflineSeriesSummary
 import com.example.data.download.StreamDownloadManager
+import com.example.data.local.LocalPhoneVideoRepository
+import com.example.data.local.PhoneVideoItem
+import com.example.data.local.PhoneVideoSortMode
+import com.example.data.local.SafBreadcrumb
+import com.example.data.local.SafDirectoryListing
+import com.example.data.model.Movie
 import com.example.data.settings.DownloadStorageLocation
 import com.example.data.settings.DownloadWatchProgress
 import com.example.data.settings.PlaybackProgressStore
+import com.example.ui.components.ActiveDownloadingRow
 import com.example.ui.components.MoviePosterImage
+import com.example.ui.components.OfflineEpisodeOrMovieRow
+import com.example.ui.components.OfflineSeriesFolderRow
+import com.example.ui.components.PhoneVideoFolderRow
+import com.example.ui.components.PhoneVideoRow
+import com.example.ui.navigation.OfflineLibraryNavState
+import com.example.ui.navigation.OfflineLibraryTab
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-private enum class DownloadFilter(val label: String) {
-  FOLDERS("Folders"),
-  ALL("All Files"),
-  ACTIVE("Active"),
-  COMPLETED("Completed"),
-}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DownloadsScreen(
   storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
   progressStore: PlaybackProgressStore? = null,
+  navState: OfflineLibraryNavState = remember { OfflineLibraryNavState() },
   previewTasks: List<DownloadTaskInfo>? = null,
   onChangeStorageLocation: (DownloadStorageLocation) -> Unit = {},
   onPlayLocalFile: (localUri: String, title: String) -> Unit = { _, _ -> },
-  onPlayDownloadedTask: ((task: DownloadTaskInfo, resumePositionMs: Long) -> Unit)? = null,
+  onPlayDownloadedTask:
+    ((task: DownloadTaskInfo, resumePositionMs: Long, seriesKey: String?) -> Unit)? =
+    null,
+  onPlayPhoneVideo:
+    ((video: PhoneVideoItem, resumePositionMs: Long, playlist: List<PhoneVideoItem>) -> Unit)? =
+    null,
   onRemoveDownloads: ((List<Long>) -> Int)? = null,
   onExploreMovies: () -> Unit,
   onNotify: (String) -> Unit,
+  forYouMovies: List<Movie> = emptyList(),
+  onOpenForYouMovie: (Movie) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  val listState = rememberLazyListState()
+
   var tasks by remember(previewTasks) { mutableStateOf(previewTasks ?: emptyList()) }
-  var filter by remember { mutableStateOf(DownloadFilter.FOLDERS) }
-  var openFolderKey by remember { mutableStateOf<String?>(null) }
   var selectionMode by remember { mutableStateOf(false) }
   var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
   var selectedFolderKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
   var pendingStorageLoc by remember { mutableStateOf<DownloadStorageLocation?>(null) }
   var pendingGalleryTask by remember { mutableStateOf<DownloadTaskInfo?>(null) }
+
+  // Phone videos & SAF state
+  var hasVideoPermission by remember {
+    mutableStateOf(LocalPhoneVideoRepository.hasVideoAccessPermission(context))
+  }
+  var phoneVideos by remember { mutableStateOf<List<PhoneVideoItem>>(emptyList()) }
+  var safRoots by remember { mutableStateOf(LocalPhoneVideoRepository.getPersistedSafTrees(context)) }
+  var safListing by remember { mutableStateOf<SafDirectoryListing?>(null) }
+  var isScanningPhone by remember { mutableStateOf(false) }
+  val resolvedDurationCache = remember { mutableStateMapOf<String, Long>() }
+
+  val availableStorageText = remember(tasks) {
+    LocalPhoneVideoRepository.formatAvailableGigabytes(
+      LocalPhoneVideoRepository.getAvailableStorageBytes(context)
+    )
+  }
+
+  val videoPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      hasVideoPermission = granted
+      if (granted) {
+        scope.launch {
+          isScanningPhone = true
+          phoneVideos = LocalPhoneVideoRepository.scanMediaStoreVideos(context)
+          isScanningPhone = false
+        }
+      } else {
+        onNotify("Video permission denied. You can still pick specific folders using Add Folder.")
+      }
+    }
+
+  val safFolderLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+      if (treeUri != null) {
+        runCatching {
+          context.contentResolver.takePersistableUriPermission(
+            treeUri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+          )
+        }
+        val added = LocalPhoneVideoRepository.persistSafTreeUri(context, treeUri)
+        safRoots = LocalPhoneVideoRepository.getPersistedSafTrees(context)
+        if (added != null) {
+          navState.selectedTab = OfflineLibraryTab.PHONE_VIDEOS
+          navState.activePhoneFolderId = null
+          navState.safBreadcrumbs = listOf(added)
+          onNotify("Added folder: ${added.label}")
+        }
+      }
+    }
 
   val storagePermLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -135,7 +201,7 @@ fun DownloadsScreen(
       pendingStorageLoc = null
       pendingGalleryTask = null
       if (!granted) {
-        onNotify("Storage permission denied. Choose App Folder or allow permission in system settings.")
+        onNotify("Storage permission denied. Choose App Folder or allow permission in settings.")
         return@rememberLauncherForActivityResult
       }
       if (targetLoc != null) {
@@ -178,37 +244,108 @@ fun DownloadsScreen(
     }
   }
 
-  val folders = remember(tasks) { StreamDownloadManager.groupIntoFolders(tasks) }
-  val openedFolder =
-    remember(folders, openFolderKey) {
-      openFolderKey?.let { key -> folders.firstOrNull { it.key == key } }
+  // Scan local phone videos when entering Phone Videos tab with permission
+  LaunchedEffect(navState.selectedTab, hasVideoPermission) {
+    if (navState.selectedTab == OfflineLibraryTab.PHONE_VIDEOS && hasVideoPermission && phoneVideos.isEmpty()) {
+      isScanningPhone = true
+      phoneVideos = LocalPhoneVideoRepository.scanMediaStoreVideos(context)
+      isScanningPhone = false
+    }
+  }
+
+  // Browse SAF directory when breadcrumb changes
+  val activeSafCrumb = navState.safBreadcrumbs.lastOrNull()
+  LaunchedEffect(activeSafCrumb) {
+    if (activeSafCrumb != null) {
+      safListing =
+        LocalPhoneVideoRepository.browseSafDirectory(
+          context = context,
+          treeUriString = activeSafCrumb.treeUri,
+          parentDocumentId = activeSafCrumb.documentId,
+          folderLabel = activeSafCrumb.label,
+        )
+    } else {
+      safListing = null
+    }
+  }
+
+  val seriesHierarchy = remember(tasks) { OfflineSeriesHierarchy.buildSeriesHierarchy(tasks) }
+  val openedSeries =
+    remember(seriesHierarchy, navState.openSeriesKey) {
+      navState.openSeriesKey?.let { key -> seriesHierarchy.firstOrNull { it.key == key } }
     }
 
-  BackHandler(enabled = openedFolder != null || selectionMode) {
+  val activeTasks = remember(tasks) { tasks.filter { it.isActive || it.isFailed } }
+  val completedMovies =
+    remember(tasks, navState.offlineSearchQuery) {
+      val base =
+        tasks.filter {
+          !it.isSeriesFolder &&
+            !(it.seasonNumber > 0 && it.episodeNumber > 0) &&
+            it.isCompleted &&
+            it.isVideo
+        }
+      val q = navState.offlineSearchQuery.trim()
+      if (q.isBlank()) base else base.filter { it.title.contains(q, ignoreCase = true) }
+    }
+  val filteredAllTasks =
+    remember(tasks, navState.offlineSearchQuery) {
+      val q = navState.offlineSearchQuery.trim()
+      if (q.isBlank()) tasks else tasks.filter { it.title.contains(q, ignoreCase = true) }
+    }
+
+  val phoneFolders = remember(phoneVideos) { LocalPhoneVideoRepository.groupVideosByFolder(phoneVideos) }
+  val activePhoneFolderVideos =
+    remember(phoneVideos, phoneFolders, navState.activePhoneFolderId, navState.phoneSearchQuery, navState.phoneSortMode) {
+      val base =
+        if (navState.activePhoneFolderId != null) {
+          phoneFolders.firstOrNull { it.folderId == navState.activePhoneFolderId }?.items.orEmpty()
+        } else {
+          phoneVideos
+        }
+      LocalPhoneVideoRepository.filterAndSortVideos(
+        videos = base,
+        query = navState.phoneSearchQuery,
+        sortMode = navState.phoneSortMode,
+      )
+    }
+
+  val displayedSafVideos =
+    remember(safListing, navState.phoneSearchQuery, navState.phoneSortMode) {
+      LocalPhoneVideoRepository.filterAndSortVideos(
+        videos = safListing?.videos.orEmpty(),
+        query = navState.phoneSearchQuery,
+        sortMode = navState.phoneSortMode,
+      )
+    }
+
+  // Scroll restoration per navigation view key
+  val scrollKey = navState.currentScrollKey()
+  LaunchedEffect(scrollKey) {
+    val saved = navState.getScroll(scrollKey)
+    if (saved.index > 0 || saved.offset > 0) {
+      listState.scrollToItem(saved.index, saved.offset)
+    }
+  }
+  DisposableEffect(scrollKey) {
+    onDispose {
+      navState.saveScroll(
+        key = scrollKey,
+        index = listState.firstVisibleItemIndex,
+        offset = listState.firstVisibleItemScrollOffset,
+      )
+    }
+  }
+
+  BackHandler(enabled = selectionMode || navState.canNavigateBackInsideOffline()) {
     if (selectionMode) {
       selectionMode = false
       selectedIds = emptySet()
       selectedFolderKeys = emptySet()
-    } else if (openedFolder != null) {
-      openFolderKey = null
+    } else {
+      navState.navigateBackOneLevel()
     }
   }
-
-  val displayedTasks =
-    remember(tasks, filter, openedFolder) {
-      if (openedFolder != null) {
-        openedFolder.items
-      } else {
-        when (filter) {
-          DownloadFilter.FOLDERS -> emptyList()
-          DownloadFilter.ALL -> tasks
-          DownloadFilter.ACTIVE -> tasks.filter { it.isActive }
-          DownloadFilter.COMPLETED -> tasks.filter { it.isCompleted }
-        }
-      }
-    }
-
-  val isFolderListMode = openedFolder == null && filter == DownloadFilter.FOLDERS
 
   fun performDeleteTasks(tasksToRemove: List<DownloadTaskInfo>): Int {
     if (tasksToRemove.isEmpty()) return 0
@@ -232,87 +369,215 @@ fun DownloadsScreen(
     return removedCount
   }
 
-  val activeCount = tasks.count { it.isActive }
-  val completedVideoCount = tasks.count { it.isCompleted && it.isVideo }
-  val downloadedMb = tasks.sumOf { it.bytesDownloaded } / (1024.0 * 1024.0)
-  val hasItemsForCurrentView =
-    if (isFolderListMode) folders.isNotEmpty() else displayedTasks.isNotEmpty()
+  fun launchOfflineTaskPlayback(task: DownloadTaskInfo, seriesKey: String?) {
+    val uri = task.localUri
+    if (uri.isNullOrBlank()) {
+      onNotify("File URI unavailable for playback")
+      return
+    }
+    navState.saveScroll(
+      key = navState.currentScrollKey(),
+      index = listState.firstVisibleItemIndex,
+      offset = listState.firstVisibleItemScrollOffset,
+    )
+    navState.markPlayingEpisode(
+      episodeKey = seriesKey?.let { "${it}_s${task.seasonNumber}_e${task.episodeNumber}" },
+      episodeUri = uri,
+    )
+    val wp =
+      watchProgressMap.let {
+        PlaybackProgressStore.findInMap(
+          records = it,
+          movieId = task.movieId,
+          season = task.seasonNumber,
+          episode = task.episodeNumber,
+          localUri = uri,
+          relativePath = task.relativePath,
+          title = task.title,
+        )
+      }
+    val resumeMs = if (wp != null && !wp.isFinished) wp.positionMs else 0L
+    if (onPlayDownloadedTask != null) {
+      onPlayDownloadedTask(task, resumeMs, seriesKey)
+    } else {
+      onPlayLocalFile(uri, task.title)
+    }
+  }
+
+  val isInsideNestedView = openedSeries != null || activeSafCrumb != null || navState.activePhoneFolderId != null
 
   Column(modifier = modifier.fillMaxSize()) {
     LazyColumn(
+      state = listState,
       modifier = Modifier.weight(1f).fillMaxWidth().testTag("downloads_list"),
-      contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-      verticalArrangement = Arrangement.spacedBy(14.dp),
+      contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-    // HEADER WITH DECAN MOVIE LOGO + SELECT MODE TOGGLE
-    item {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
+      // TOP HEADER BAR
+      item {
         Row(
-          modifier = Modifier.weight(1f),
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          if (openedFolder != null) {
+          Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            if (isInsideNestedView) {
+              IconButton(
+                onClick = {
+                  selectionMode = false
+                  selectedIds = emptySet()
+                  selectedFolderKeys = emptySet()
+                  navState.navigateBackOneLevel()
+                },
+                modifier =
+                  Modifier.minimumInteractiveComponentSize().testTag("downloads_folder_back_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                  contentDescription = "Back",
+                  tint = MaterialTheme.colorScheme.primary,
+                )
+              }
+            } else {
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                modifier = Modifier.size(40.dp).testTag("downloads_brand_logo"),
+              ) {
+                Image(
+                  painter = painterResource(id = R.drawable.img_decan_launcher),
+                  contentDescription = "Decan Movie Logo",
+                  contentScale = ContentScale.Crop,
+                  modifier = Modifier.fillMaxSize(),
+                )
+              }
+            }
+
+            Column {
+              val headerTitle =
+                when {
+                  openedSeries != null -> openedSeries.seriesTitle
+                  activeSafCrumb != null -> activeSafCrumb.label
+                  navState.activePhoneFolderId != null -> navState.activePhoneFolderName ?: "Folder"
+                  else -> "Downloads"
+                }
+              val headerSubtitle =
+                when {
+                  openedSeries != null ->
+                    "${openedSeries.seasons.size} season(s) • ${openedSeries.totalVideoCount} episode(s)"
+                  activeSafCrumb != null -> "SAF Folder • ${displayedSafVideos.size} video(s)"
+                  navState.activePhoneFolderId != null ->
+                    "${activePhoneFolderVideos.size} video(s)"
+                  else -> storageLocation.pathHint
+                }
+              Text(
+                text = headerTitle,
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              if (isInsideNestedView) {
+                Text(
+                  text = headerSubtitle,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+          }
+
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            if (tasks.isNotEmpty() && navState.selectedTab != OfflineLibraryTab.PHONE_VIDEOS) {
+              Surface(
+                onClick = {
+                  selectionMode = !selectionMode
+                  if (!selectionMode) {
+                    selectedIds = emptySet()
+                    selectedFolderKeys = emptySet()
+                  }
+                },
+                color =
+                  if (selectionMode) MaterialTheme.colorScheme.primary
+                  else Color(0xFF1A2524),
+                shape = CircleShape,
+                modifier =
+                  Modifier.minimumInteractiveComponentSize().testTag("downloads_select_mode_button"),
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(5.dp),
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                  Icon(
+                    imageVector = if (selectionMode) Icons.Filled.Close else Icons.Filled.FolderOpen,
+                    contentDescription = if (selectionMode) "Exit selection mode" else "Select downloads",
+                    tint =
+                      if (selectionMode) Color(0xFF051410)
+                      else Color(0xFF2EE59D),
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Text(
+                    text = if (selectionMode) "Done" else "Manage",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color =
+                      if (selectionMode) Color(0xFF051410)
+                      else Color(0xFF2EE59D),
+                  )
+                }
+              }
+            }
             IconButton(
               onClick = {
-                openFolderKey = null
-                selectionMode = false
-                selectedIds = emptySet()
-                selectedFolderKeys = emptySet()
+                if (navState.selectedTab == OfflineLibraryTab.PHONE_VIDEOS) {
+                  scope.launch {
+                    isScanningPhone = true
+                    if (hasVideoPermission) {
+                      phoneVideos = LocalPhoneVideoRepository.scanMediaStoreVideos(context)
+                    }
+                    safRoots = LocalPhoneVideoRepository.getPersistedSafTrees(context)
+                    isScanningPhone = false
+                  }
+                } else if (previewTasks == null) {
+                  tasks = StreamDownloadManager.queryAllDownloads(context)
+                }
               },
               modifier =
-                Modifier.minimumInteractiveComponentSize().testTag("downloads_folder_back_button"),
+                Modifier.minimumInteractiveComponentSize().testTag("downloads_refresh_button"),
             ) {
               Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Back to folders",
+                imageVector = Icons.Filled.Refresh,
+                contentDescription = "Refresh",
                 tint = MaterialTheme.colorScheme.primary,
               )
             }
-          } else {
-            Surface(
-              shape = MaterialTheme.shapes.medium,
-              border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-              modifier = Modifier.size(44.dp).testTag("downloads_brand_logo"),
-            ) {
-              Image(
-                painter = painterResource(id = R.drawable.img_decan_launcher),
-                contentDescription = "Decan Movie Logo",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-              )
-            }
-          }
-          Column {
-            Text(
-              text = openedFolder?.folderName ?: "Downloads Hub",
-              style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-              color = MaterialTheme.colorScheme.onBackground,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-              text =
-                if (openedFolder != null) {
-                  "${openedFolder.videoCount} video(s) • ${openedFolder.subtitleCount} CC subtitle(s)"
-                } else {
-                  "Decan Offline Library • ${storageLocation.pathHint}"
-                },
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
           }
         }
+      }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          if (tasks.isNotEmpty()) {
-            IconButton(
+      // DOWNLOADING (N) SECTION AT TOP (matching screenshot 1)
+      if (!isInsideNestedView && activeTasks.isNotEmpty() && navState.selectedTab != OfflineLibraryTab.PHONE_VIDEOS) {
+        item {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "Downloading (${activeTasks.size})",
+              style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+              color = MaterialTheme.colorScheme.onBackground,
+            )
+            TextButton(
               onClick = {
                 selectionMode = !selectionMode
                 if (!selectionMode) {
@@ -320,74 +585,116 @@ fun DownloadsScreen(
                   selectedFolderKeys = emptySet()
                 }
               },
-              modifier =
-                Modifier.minimumInteractiveComponentSize().testTag("downloads_select_mode_button"),
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("downloading_manage_button"),
             ) {
-              Icon(
-                imageVector = if (selectionMode) Icons.Filled.Close else Icons.Filled.Checklist,
-                contentDescription = if (selectionMode) "Exit selection mode" else "Select downloads",
-                tint = MaterialTheme.colorScheme.primary,
+              Text(
+                text = if (selectionMode) "Done" else "Manage",
+                color = Color(0xFF2EE59D),
+                fontWeight = FontWeight.SemiBold,
               )
             }
-          }
-          IconButton(
-            onClick = {
-              tasks =
-                if (previewTasks != null) tasks
-                else StreamDownloadManager.queryAllDownloads(context)
-            },
-            modifier =
-              Modifier.minimumInteractiveComponentSize().testTag("downloads_refresh_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.Refresh,
-              contentDescription = "Refresh downloads",
-              tint = MaterialTheme.colorScheme.primary,
-            )
           }
         }
+
+        items(activeTasks, key = { "active_${it.id}" }) { task ->
+          val isSelected = task.id in selectedIds
+          ActiveDownloadingRow(
+            task = task,
+            selectionMode = selectionMode,
+            isSelected = isSelected,
+            onToggleSelect = {
+              selectedIds = if (isSelected) selectedIds - task.id else selectedIds + task.id
+            },
+            onLongPress = {
+              if (!selectionMode) {
+                selectionMode = true
+                selectedIds = setOf(task.id)
+              }
+            },
+            onPauseOrResume = {
+              if (task.status == DownloadManager.STATUS_PAUSED) {
+                StreamDownloadManager.resumeDownload(context, task.id)
+                onNotify("Resuming ${task.cleanDisplayTitle}")
+              } else {
+                StreamDownloadManager.pauseDownload(context, task.id)
+                onNotify("Paused ${task.cleanDisplayTitle}")
+              }
+              if (previewTasks == null) {
+                tasks = StreamDownloadManager.queryAllDownloads(context)
+              }
+            },
+            onDelete = {
+              performDeleteTasks(listOf(task))
+              onNotify("Removed ${task.title}")
+            },
+          )
+        }
       }
-    }
 
-    if (openedFolder == null) {
-      item {
-        Card(
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-          shape = MaterialTheme.shapes.large,
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
+      // ROOT HEADER: "Downloaded" + "X.XGB available" + PILL TABS + STORAGE CHIPS
+      if (!isInsideNestedView) {
+        item {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
             ) {
-              DownloadStatTile(
-                label = "Folders",
-                value = folders.size.toString(),
-                modifier = Modifier.weight(1f),
-              )
-              DownloadStatTile(
-                label = if (activeCount > 0) "Active" else "Videos",
-                value = if (activeCount > 0) activeCount.toString() else completedVideoCount.toString(),
-                modifier = Modifier.weight(1f),
-              )
-              DownloadStatTile(
-                label = "Storage",
-                value = String.format(Locale.US, "%.1f MB", downloadedMb),
-                modifier = Modifier.weight(1f),
-              )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
               Text(
-                text = "Save Location",
+                text = "Downloaded",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground,
+              )
+              Text(
+                text = availableStorageText,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
-              FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            }
+
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              items(OfflineLibraryTab.entries, key = { it.name }) { tab ->
+                val selected = navState.selectedTab == tab
+                val countBadge =
+                  when (tab) {
+                    OfflineLibraryTab.TV_SERIES ->
+                      seriesHierarchy.size.takeIf { it > 0 }?.let { " $it" }.orEmpty()
+                    OfflineLibraryTab.MOVIES ->
+                      completedMovies.size.takeIf { it > 0 }?.let { " $it" }.orEmpty()
+                    OfflineLibraryTab.PHONE_VIDEOS ->
+                      phoneVideos.size.takeIf { it > 0 }?.let { " $it" }.orEmpty()
+                    OfflineLibraryTab.ALL_FILES -> ""
+                  }
+                Surface(
+                  onClick = {
+                    navState.selectedTab = tab
+                    selectionMode = false
+                    selectedIds = emptySet()
+                    selectedFolderKeys = emptySet()
+                  },
+                  color =
+                    if (selected) Color.White
+                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                  shape = CircleShape,
+                  modifier =
+                    Modifier.minimumInteractiveComponentSize()
+                      .testTag("download_filter_${tab.name}"),
+                ) {
+                  Text(
+                    text = "${tab.label}$countBadge",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color =
+                      if (selected) Color(0xFF0A0E17)
+                      else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                  )
+                }
+              }
+            }
+
+            // Compact Save Location Selector
+            if (navState.selectedTab != OfflineLibraryTab.PHONE_VIDEOS) {
+              FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 DownloadStorageLocation.entries.forEach { loc ->
                   FilterChip(
                     selected = storageLocation == loc,
@@ -403,7 +710,7 @@ fun DownloadsScreen(
                         onNotify("New downloads will save to ${loc.pathHint}")
                       }
                     },
-                    label = { Text(loc.label) },
+                    label = { Text(loc.label, style = MaterialTheme.typography.labelSmall) },
                     colors =
                       FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -418,191 +725,881 @@ fun DownloadsScreen(
         }
       }
 
-      item {
-        FlowRow(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          DownloadFilter.entries.forEach { option ->
-            FilterChip(
-              selected = filter == option,
-              onClick = {
-                filter = option
-                selectionMode = false
-                selectedIds = emptySet()
-                selectedFolderKeys = emptySet()
+      // MAIN BODY BY SELECTED TAB / NESTED ROUTE
+      when {
+        // 1. INSIDE SPECIFIC TV SERIES -> SEASONS -> EPISODE LIST
+        openedSeries != null -> {
+          val defaultSeason =
+            OfflineSeriesHierarchy.findContinueWatchingEpisode(openedSeries, watchProgressMap)
+              ?.seasonNumber
+              ?: openedSeries.seasons.firstOrNull()?.seasonNumber
+              ?: 1
+          val activeSeasonNum = navState.seasonForSeries(openedSeries.key, defaultSeason)
+          val activeSeasonGroup =
+            openedSeries.seasons.firstOrNull { it.seasonNumber == activeSeasonNum }
+              ?: openedSeries.seasons.firstOrNull()
+          val continueEp =
+            OfflineSeriesHierarchy.findContinueWatchingEpisode(openedSeries, watchProgressMap)
+
+          item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+              if (continueEp != null) {
+                val prog =
+                  PlaybackProgressStore.findInMap(
+                    records = watchProgressMap,
+                    movieId = continueEp.task.movieId,
+                    season = continueEp.seasonNumber,
+                    episode = continueEp.episodeNumber,
+                    localUri = continueEp.task.localUri.orEmpty(),
+                    relativePath = continueEp.task.relativePath,
+                    title = continueEp.task.title,
+                  )
+                Card(
+                  colors =
+                    CardDefaults.cardColors(
+                      containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ),
+                  shape = MaterialTheme.shapes.large,
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        text =
+                          if (prog?.isInProgress == true) "Continue Watching"
+                          else "Play Next Episode",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color(0xFF2EE59D),
+                      )
+                      Text(
+                        text = "${continueEp.episodeCode} • ${continueEp.episodeTitle}",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                    Button(
+                      onClick = {
+                        navState.selectSeasonForSeries(openedSeries.key, continueEp.seasonNumber)
+                        launchOfflineTaskPlayback(continueEp.task, openedSeries.key)
+                      },
+                      shape = RoundedCornerShape(10.dp),
+                      modifier =
+                        Modifier.minimumInteractiveComponentSize()
+                          .testTag("series_continue_watching_button"),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                      )
+                      Spacer(modifier = Modifier.width(4.dp))
+                      Text("Resume")
+                    }
+                  }
+                }
+              }
+
+              // Season selector row (persisted in OfflineLibraryNavState)
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(openedSeries.seasons, key = { "season_${it.seasonNumber}" }) { season ->
+                  val selected = season.seasonNumber == (activeSeasonGroup?.seasonNumber ?: activeSeasonNum)
+                  FilterChip(
+                    selected = selected,
+                    onClick = {
+                      navState.selectSeasonForSeries(openedSeries.key, season.seasonNumber)
+                    },
+                    label = {
+                      Text(
+                        "${season.label} (${season.episodes.size})",
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                      )
+                    },
+                    colors =
+                      FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                      ),
+                    modifier = Modifier.testTag("offline_season_chip_${season.seasonNumber}"),
+                  )
+                }
+              }
+            }
+          }
+
+          val seasonEpisodes = activeSeasonGroup?.episodes.orEmpty()
+          items(seasonEpisodes, key = { it.key }) { ep ->
+            val task = ep.task
+            val localUri = task.localUri.orEmpty()
+            val wp =
+              if (task.isCompleted && task.isVideo) {
+                PlaybackProgressStore.findInMap(
+                  records = watchProgressMap,
+                  movieId = task.movieId,
+                  season = ep.seasonNumber,
+                  episode = ep.episodeNumber,
+                  localUri = localUri,
+                  relativePath = task.relativePath,
+                  title = task.title,
+                )
+              } else null
+
+            LaunchedEffect(localUri) {
+              if (localUri.isNotBlank() && !resolvedDurationCache.containsKey(localUri)) {
+                val (dur, _) =
+                  LocalPhoneVideoRepository.resolveVideoDurationAndSize(context, localUri)
+                if (dur > 0L) resolvedDurationCache[localUri] = dur
+              }
+            }
+
+            val durText =
+              resolvedDurationCache[localUri]?.let { LocalPhoneVideoRepository.formatDurationMs(it) }
+                ?: wp?.durationMs?.takeIf { it > 0L }?.let { LocalPhoneVideoRepository.formatDurationMs(it) }
+                ?: ""
+            val metaText =
+              listOfNotNull(
+                ep.episodeCode,
+                LocalPhoneVideoRepository.formatFileSize(task.bytesDownloaded)
+                  .takeIf { task.bytesDownloaded > 0L },
+                durText.takeIf { it.isNotBlank() },
+                task.qualityLabel.takeIf { it.isNotBlank() },
+              ).joinToString(" • ")
+
+            val isSelected = task.id in selectedIds
+            val isHighlighted =
+              navState.selectedEpisodeUri != null && navState.selectedEpisodeUri == localUri
+
+            OfflineEpisodeOrMovieRow(
+              title = ep.episodeTitle,
+              subtitleMeta = metaText,
+              artworkUrl = task.displayArtworkUrl,
+              localUri = localUri,
+              isSubtitle = task.isSubtitle,
+              hasSubBadge = ep.hasSubtitle,
+              isCompletedVideo = task.isCompleted && task.isVideo,
+              watchProgress = wp,
+              isHighlighted = isHighlighted,
+              selectionMode = selectionMode,
+              isSelected = isSelected,
+              itemTestTag = "offline_episode_${ep.seasonNumber}_${ep.episodeNumber}",
+              playTestTag = "play_offline_${task.id}",
+              checkboxTestTag = "download_checkbox_${task.id}",
+              onToggleSelect = {
+                selectedIds = if (isSelected) selectedIds - task.id else selectedIds + task.id
               },
-              label = { Text(option.label) },
-              colors =
-                FilterChipDefaults.filterChipColors(
-                  selectedContainerColor = MaterialTheme.colorScheme.primary,
-                  selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-              modifier = Modifier.testTag("download_filter_${option.name}"),
+              onLongPress = {
+                if (!selectionMode) {
+                  selectionMode = true
+                  selectedIds = setOf(task.id)
+                }
+              },
+              onPlay = { launchOfflineTaskPlayback(task, openedSeries.key) },
+              onMarkWatched = {
+                progressStore?.markAsWatched(
+                  movieId = task.movieId,
+                  title = task.title,
+                  season = ep.seasonNumber,
+                  episode = ep.episodeNumber,
+                  localUri = localUri,
+                )
+                onNotify("Marked ${ep.episodeCode} watched")
+              },
+              onSaveToGallery = {
+                if (localUri.isNotBlank()) {
+                  if (
+                    StreamDownloadManager.requiresLegacyStoragePermission(
+                      DownloadStorageLocation.GALLERY_MOVIES
+                    ) && !StreamDownloadManager.hasLegacyStoragePermission(context)
+                  ) {
+                    pendingGalleryTask = task
+                    storagePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                  } else {
+                    scope.launch {
+                      StreamDownloadManager.saveVideoToGallery(
+                        context = context,
+                        localUri = localUri,
+                        folderTitle = task.folderName,
+                        displayTitle = task.title,
+                      ).onSuccess {
+                        onNotify("Saved ${task.title} to Gallery")
+                      }.onFailure { err ->
+                        onNotify(err.localizedMessage ?: "Could not save to Gallery")
+                      }
+                    }
+                  }
+                }
+              },
+              onDelete = {
+                performDeleteTasks(listOf(task) + ep.subtitleTasks)
+                onNotify("Removed ${ep.episodeCode}")
+              },
             )
           }
         }
-      }
-    }
 
-    if (isFolderListMode) {
-      if (folders.isEmpty()) {
-        item {
-          EmptyDownloadsCard(onExploreMovies = onExploreMovies)
-        }
-      } else {
-        items(folders, key = { it.key }) { folder ->
-          val folderSelected = folder.key in selectedFolderKeys
-          val folderWatchSummary =
-            remember(folder.items, watchProgressMap) {
-              summarizeFolderWatchProgress(folder, watchProgressMap)
-            }
-          DownloadFolderCard(
-            folder = folder,
-            watchSummary = folderWatchSummary,
-            selectionMode = selectionMode,
-            isSelected = folderSelected,
-            onToggleSelect = {
-              selectedFolderKeys =
-                if (folderSelected) selectedFolderKeys - folder.key
-                else selectedFolderKeys + folder.key
-            },
-            onLongPress = {
-              if (!selectionMode) {
-                selectionMode = true
-                selectedFolderKeys = setOf(folder.key)
-              }
-            },
-            onOpenFolder = {
-              openFolderKey = folder.key
-              selectionMode = false
-              selectedIds = emptySet()
-              selectedFolderKeys = emptySet()
-            },
-            onDeleteFolder = {
-              val removed = performDeleteTasks(folder.items)
-              onNotify("Removed ${folder.folderName} ($removed file(s))")
-            },
-          )
-        }
-      }
-    } else if (displayedTasks.isEmpty()) {
-      item {
-        EmptyDownloadsCard(onExploreMovies = onExploreMovies)
-      }
-    } else {
-      val subtitleEpisodeKeys =
-        displayedTasks
-          .filter { it.isSubtitle && it.isCompleted }
-          .mapNotNull { it.episodeCode ?: it.folderName }
-          .toSet()
-
-      items(displayedTasks, key = { it.id }) { task ->
-        val isSelected = task.id in selectedIds
-        val hasMatchedSub =
-          task.isVideo &&
-            ((task.episodeCode != null && task.episodeCode in subtitleEpisodeKeys) ||
-              (!task.isSeriesFolder && subtitleEpisodeKeys.isNotEmpty()))
-        val watchProgress =
-          remember(task, watchProgressMap) {
-            if (task.isVideo && task.isCompleted) {
-              PlaybackProgressStore.findInMap(
-                records = watchProgressMap,
-                movieId = task.movieId,
-                season = task.seasonNumber,
-                episode = task.episodeNumber,
-                localUri = task.localUri.orEmpty(),
-                relativePath = task.relativePath,
-                title = task.title,
+        // 2. TV SERIES ROOT LIST
+        navState.selectedTab == OfflineLibraryTab.TV_SERIES -> {
+          if (seriesHierarchy.isEmpty()) {
+            item {
+              EmptyOfflineSectionCard(
+                title = "No TV Series Downloaded",
+                subtitle = "Download any series or anime and episodes will be organized automatically into Series → Seasons → Episodes.",
+                actionLabel = "Browse Series",
+                onAction = onExploreMovies,
               )
-            } else null
+            }
+          } else {
+            items(seriesHierarchy, key = { it.key }) { series ->
+              val watchSummary = remember(series, watchProgressMap) {
+                summarizeSeriesWatchProgress(series, watchProgressMap)
+              }
+              val folderSelected = series.key in selectedFolderKeys
+              OfflineSeriesFolderRow(
+                series = series,
+                watchSummaryLabel = watchSummary?.label,
+                watchProgressFraction = watchSummary?.progressFraction ?: 0f,
+                isFinished = watchSummary?.isFinished == true,
+                selectionMode = selectionMode,
+                isSelected = folderSelected,
+                onToggleSelect = {
+                  selectedFolderKeys =
+                    if (folderSelected) selectedFolderKeys - series.key
+                    else selectedFolderKeys + series.key
+                },
+                onLongPress = {
+                  if (!selectionMode) {
+                    selectionMode = true
+                    selectedFolderKeys = setOf(series.key)
+                  }
+                },
+                onOpenSeries = {
+                  val defaultSe =
+                    OfflineSeriesHierarchy.findContinueWatchingEpisode(series, watchProgressMap)
+                      ?.seasonNumber
+                      ?: series.seasons.firstOrNull()?.seasonNumber
+                      ?: 1
+                  navState.openSeries(series.key, defaultSe)
+                },
+                onContinueSeries = {
+                  val targetEp =
+                    OfflineSeriesHierarchy.findContinueWatchingEpisode(series, watchProgressMap)
+                      ?: series.allEpisodesOrdered.firstOrNull {
+                        it.task.isCompleted && it.task.isVideo && !it.task.localUri.isNullOrBlank()
+                      }
+                  if (targetEp != null) {
+                    navState.openSeries(series.key, targetEp.seasonNumber)
+                    launchOfflineTaskPlayback(targetEp.task, series.key)
+                  } else {
+                    val defaultSe = series.seasons.firstOrNull()?.seasonNumber ?: 1
+                    navState.openSeries(series.key, defaultSe)
+                  }
+                },
+                onDeleteSeries = {
+                  val allItems =
+                    series.allEpisodesOrdered.flatMap { listOf(it.task) + it.subtitleTasks }
+                  val removed = performDeleteTasks(allItems)
+                  onNotify("Removed ${series.seriesTitle} ($removed file(s))")
+                },
+              )
+            }
+          }
+        }
+
+        // 3. MOVIES ROOT LIST
+        navState.selectedTab == OfflineLibraryTab.MOVIES -> {
+          if (completedMovies.isEmpty()) {
+            item {
+              EmptyOfflineSectionCard(
+                title = "No Movies Downloaded Yet",
+                subtitle = "Downloaded feature films appear here in a clean vertical list with watch progress and saved storage size.",
+                actionLabel = "Browse Movies",
+                onAction = onExploreMovies,
+              )
+            }
+          } else {
+            items(completedMovies, key = { "movie_${it.id}" }) { task ->
+              val localUri = task.localUri.orEmpty()
+              val wp =
+                PlaybackProgressStore.findInMap(
+                  records = watchProgressMap,
+                  movieId = task.movieId,
+                  season = 0,
+                  episode = 0,
+                  localUri = localUri,
+                  relativePath = task.relativePath,
+                  title = task.title,
+                )
+              val isSelected = task.id in selectedIds
+              val qualityPrefix =
+                task.qualityLabel.takeIf { it.isNotBlank() }?.let { "$it " }.orEmpty()
+              val sizeStr = LocalPhoneVideoRepository.formatFileSize(task.bytesDownloaded)
+              val hasCc =
+                tasks.any { sub ->
+                  sub.isSubtitle && sub.isCompleted && sub.folderName == task.folderName
+                }
+
+              OfflineEpisodeOrMovieRow(
+                title = "$qualityPrefix${task.cleanDisplayTitle}",
+                subtitleMeta = sizeStr,
+                artworkUrl = task.displayArtworkUrl,
+                localUri = localUri,
+                isSubtitle = false,
+                hasSubBadge = hasCc,
+                isCompletedVideo = true,
+                watchProgress = wp,
+                isHighlighted = navState.selectedEpisodeUri == localUri,
+                selectionMode = selectionMode,
+                isSelected = isSelected,
+                itemTestTag = "download_item_${task.id}",
+                playTestTag = "play_offline_${task.id}",
+                checkboxTestTag = "download_checkbox_${task.id}",
+                onToggleSelect = {
+                  selectedIds = if (isSelected) selectedIds - task.id else selectedIds + task.id
+                },
+                onLongPress = {
+                  if (!selectionMode) {
+                    selectionMode = true
+                    selectedIds = setOf(task.id)
+                  }
+                },
+                onPlay = { launchOfflineTaskPlayback(task, null) },
+                onMarkWatched = {
+                  progressStore?.markAsWatched(
+                    movieId = task.movieId,
+                    title = task.title,
+                    season = 0,
+                    episode = 0,
+                    localUri = localUri,
+                  )
+                  onNotify("Marked ${task.cleanDisplayTitle} watched")
+                },
+                onSaveToGallery = {
+                  if (localUri.isNotBlank()) {
+                    scope.launch {
+                      StreamDownloadManager.saveVideoToGallery(
+                        context = context,
+                        localUri = localUri,
+                        folderTitle = task.folderName,
+                        displayTitle = task.title,
+                      ).onSuccess {
+                        onNotify("Saved ${task.title} to Gallery")
+                      }.onFailure { err ->
+                        onNotify(err.localizedMessage ?: "Could not save to Gallery")
+                      }
+                    }
+                  }
+                },
+                onDelete = {
+                  performDeleteTasks(listOf(task))
+                  onNotify("Removed ${task.title}")
+                },
+              )
+            }
+          }
+        }
+
+        // 4. PHONE VIDEOS TAB (MediaStore Internal/External + Storage Access Framework Folders)
+        navState.selectedTab == OfflineLibraryTab.PHONE_VIDEOS -> {
+          // Permission & SAF Add Folder Controls
+          item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              if (!hasVideoPermission) {
+                Card(
+                  colors =
+                    CardDefaults.cardColors(
+                      containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ),
+                  shape = MaterialTheme.shapes.large,
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    Text(
+                      text = "Access Phone & SD Card Videos",
+                      style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                      color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                      text = "Grant video permission to discover local videos across internal & external storage, or pick a specific folder.",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                      Button(
+                        onClick = {
+                          videoPermissionLauncher.launch(
+                            LocalPhoneVideoRepository.requiredVideoPermission()
+                          )
+                        },
+                        modifier =
+                          Modifier.minimumInteractiveComponentSize()
+                            .testTag("phone_videos_grant_permission_button"),
+                      ) {
+                        Text("Grant Video Access")
+                      }
+                      OutlinedButton(
+                        onClick = { safFolderLauncher.launch(null) },
+                        modifier =
+                          Modifier.minimumInteractiveComponentSize()
+                            .testTag("phone_videos_add_folder_button"),
+                      ) {
+                        Icon(
+                          imageVector = Icons.Filled.CreateNewFolder,
+                          contentDescription = null,
+                          modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Add Folder")
+                      }
+                    }
+                  }
+                }
+              } else {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(
+                    text =
+                      if (isScanningPhone) "Scanning storage..."
+                      else "${phoneVideos.size} device video(s) • ${phoneFolders.size} folder(s)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                  OutlinedButton(
+                    onClick = { safFolderLauncher.launch(null) },
+                    modifier =
+                      Modifier.minimumInteractiveComponentSize()
+                        .testTag("phone_videos_add_folder_button"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.CreateNewFolder,
+                      contentDescription = null,
+                      modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add Folder (SAF)")
+                  }
+                }
+              }
+
+              // Search & Sort Controls (preserved across player visits!)
+              OutlinedTextField(
+                value = navState.phoneSearchQuery,
+                onValueChange = { navState.phoneSearchQuery = it },
+                placeholder = { Text("Search phone videos...") },
+                leadingIcon = {
+                  Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = "Search phone videos",
+                    tint = MaterialTheme.colorScheme.primary,
+                  )
+                },
+                trailingIcon = {
+                  if (navState.phoneSearchQuery.isNotEmpty()) {
+                    IconButton(
+                      onClick = { navState.phoneSearchQuery = "" },
+                      modifier = Modifier.minimumInteractiveComponentSize(),
+                    ) {
+                      Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                    }
+                  }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors =
+                  OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                  ),
+                modifier = Modifier.fillMaxWidth().testTag("phone_videos_search_input"),
+              )
+
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(PhoneVideoSortMode.entries, key = { it.name }) { mode ->
+                  FilterChip(
+                    selected = navState.phoneSortMode == mode,
+                    onClick = { navState.phoneSortMode = mode },
+                    leadingIcon = {
+                      Icon(
+                        imageVector = Icons.Filled.Sort,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                      )
+                    },
+                    label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("phone_sort_${mode.name}"),
+                  )
+                }
+              }
+            }
           }
 
-        DownloadTaskCard(
-          task = task,
-          hasMatchedCc = hasMatchedSub,
-          watchProgress = watchProgress,
-          selectionMode = selectionMode,
-          isSelected = isSelected,
-          onToggleSelect = {
-            selectedIds =
-              if (isSelected) selectedIds - task.id else selectedIds + task.id
-          },
-          onLongPress = {
-            if (!selectionMode) {
-              selectionMode = true
-              selectedIds = setOf(task.id)
-            }
-          },
-          onPlayOffline = {
-            val uri = task.localUri
-            if (!uri.isNullOrBlank()) {
-              val resumeMs =
-                if (watchProgress != null && !watchProgress.isFinished) watchProgress.positionMs
-                else 0L
-              if (onPlayDownloadedTask != null) {
-                onPlayDownloadedTask(task, resumeMs)
-              } else {
-                onPlayLocalFile(uri, task.title)
-              }
-            } else {
-              onNotify("File URI unavailable for playback")
-            }
-          },
-          onPauseOrResume = {
-            if (task.status == DownloadManager.STATUS_PAUSED) {
-              StreamDownloadManager.resumeDownload(context, task.id)
-              onNotify("Resuming ${task.cleanDisplayTitle}")
-            } else {
-              StreamDownloadManager.pauseDownload(context, task.id)
-              onNotify("Paused ${task.cleanDisplayTitle}")
-            }
-            if (previewTasks == null) {
-              tasks = StreamDownloadManager.queryAllDownloads(context)
-            }
-          },
-          onSaveToGallery = {
-            val uri = task.localUri
-            if (!uri.isNullOrBlank()) {
-              if (
-                StreamDownloadManager.requiresLegacyStoragePermission(
-                  DownloadStorageLocation.GALLERY_MOVIES
-                ) && !StreamDownloadManager.hasLegacyStoragePermission(context)
-              ) {
-                pendingGalleryTask = task
-                storagePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-              } else {
-                scope.launch {
-                  StreamDownloadManager.saveVideoToGallery(
-                    context = context,
-                    localUri = uri,
-                    folderTitle = task.folderName,
-                    displayTitle = task.title,
-                  ).onSuccess {
-                    onNotify("Saved ${task.title} to Gallery/Movies/DecanMovie")
-                  }.onFailure { err ->
-                    onNotify(err.localizedMessage ?: "Could not save to Gallery")
+          // SAF BREADCRUMBS & SUBFOLDERS
+          if (activeSafCrumb != null) {
+            item {
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(navState.safBreadcrumbs.indices.toList(), key = { "bc_$it" }) { idx ->
+                  val crumb = navState.safBreadcrumbs[idx]
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    FilterChip(
+                      selected = idx == navState.safBreadcrumbs.lastIndex,
+                      onClick = {
+                        navState.safBreadcrumbs = navState.safBreadcrumbs.take(idx + 1)
+                      },
+                      label = { Text(crumb.label) },
+                    )
+                    if (idx < navState.safBreadcrumbs.lastIndex) {
+                      Icon(
+                        imageVector = Icons.Filled.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                    }
                   }
                 }
               }
             }
-          },
-          onDelete = {
-            performDeleteTasks(listOf(task))
-            onNotify("Removed ${task.title}")
-          },
-        )
+
+            val subfolders = safListing?.subfolders.orEmpty()
+            items(subfolders, key = { "saf_sub_${it.documentId}" }) { sub ->
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.7f))
+                    .clickable {
+                      navState.safBreadcrumbs =
+                        navState.safBreadcrumbs +
+                          SafBreadcrumb(
+                            treeUri = sub.treeUri,
+                            documentId = sub.documentId,
+                            label = sub.name,
+                          )
+                    }
+                    .padding(12.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.FolderOpen,
+                  contentDescription = null,
+                  tint = Color(0xFF2EE59D),
+                )
+                Text(
+                  text = sub.name,
+                  style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                  color = MaterialTheme.colorScheme.onSurface,
+                  modifier = Modifier.weight(1f),
+                )
+                Icon(
+                  imageVector = Icons.Filled.ChevronRight,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+
+            items(displayedSafVideos, key = { "saf_vid_${it.id}" }) { vid ->
+              val wp =
+                PlaybackProgressStore.findInMap(
+                  records = watchProgressMap,
+                  localUri = vid.contentUri,
+                  title = vid.title,
+                )
+              PhoneVideoRow(
+                video = vid,
+                watchProgress = wp,
+                onPlay = {
+                  val resume = if (wp != null && !wp.isFinished) wp.positionMs else 0L
+                  navState.saveScroll(
+                    key = navState.currentScrollKey(),
+                    index = listState.firstVisibleItemIndex,
+                    offset = listState.firstVisibleItemScrollOffset,
+                  )
+                  onPlayPhoneVideo?.invoke(vid, resume, displayedSafVideos)
+                    ?: onPlayLocalFile(vid.contentUri, vid.title)
+                },
+              )
+            }
+          } else if (navState.activePhoneFolderId != null) {
+            // INSIDE MEDIASTORE FOLDER
+            items(activePhoneFolderVideos, key = { "folder_vid_${it.id}" }) { vid ->
+              val wp =
+                PlaybackProgressStore.findInMap(
+                  records = watchProgressMap,
+                  localUri = vid.contentUri,
+                  title = vid.title,
+                )
+              PhoneVideoRow(
+                video = vid,
+                watchProgress = wp,
+                onPlay = {
+                  val resume = if (wp != null && !wp.isFinished) wp.positionMs else 0L
+                  navState.saveScroll(
+                    key = navState.currentScrollKey(),
+                    index = listState.firstVisibleItemIndex,
+                    offset = listState.firstVisibleItemScrollOffset,
+                  )
+                  onPlayPhoneVideo?.invoke(vid, resume, activePhoneFolderVideos)
+                    ?: onPlayLocalFile(vid.contentUri, vid.title)
+                },
+              )
+            }
+          } else {
+            // PHONE VIDEOS ROOT: SAF Authorized Folders + Device Folders + Filtered Videos
+            if (safRoots.isNotEmpty()) {
+              item {
+                Text(
+                  text = "Authorized Folders (SAF)",
+                  style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
+              items(safRoots, key = { "saf_root_${it.treeUri}" }) { root ->
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                  modifier =
+                    Modifier.fillMaxWidth()
+                      .clip(RoundedCornerShape(10.dp))
+                      .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f))
+                      .clickable { navState.safBreadcrumbs = listOf(root) }
+                      .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.FolderOpen,
+                    contentDescription = null,
+                    tint = Color(0xFF2EE59D),
+                  )
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = root.label,
+                      style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                      color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                      text = "User-selected SAF folder • Tap to browse",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  IconButton(
+                    onClick = {
+                      LocalPhoneVideoRepository.removeSafTreeUri(context, root.treeUri)
+                      safRoots = LocalPhoneVideoRepository.getPersistedSafTrees(context)
+                    },
+                    modifier = Modifier.minimumInteractiveComponentSize(),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.DeleteOutline,
+                      contentDescription = "Remove SAF folder",
+                      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                }
+              }
+            }
+
+            if (phoneFolders.isNotEmpty() && navState.phoneSearchQuery.isBlank()) {
+              item {
+                Text(
+                  text = "Device Storage Folders",
+                  style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                  color = MaterialTheme.colorScheme.onBackground,
+                )
+              }
+              items(phoneFolders, key = { "p_folder_${it.folderId}" }) { folder ->
+                PhoneVideoFolderRow(
+                  folder = folder,
+                  onClick = {
+                    navState.activePhoneFolderId = folder.folderId
+                    navState.activePhoneFolderName = folder.folderName
+                  },
+                  modifier = Modifier.testTag("phone_folder_${folder.folderId}"),
+                )
+              }
+            }
+
+            if (activePhoneFolderVideos.isNotEmpty()) {
+              item {
+                Text(
+                  text =
+                    if (navState.phoneSearchQuery.isNotBlank()) {
+                      "Matching Videos (${activePhoneFolderVideos.size})"
+                    } else {
+                      "Recent Phone Videos (${activePhoneFolderVideos.size})"
+                    },
+                  style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                  color = MaterialTheme.colorScheme.onBackground,
+                )
+              }
+              items(activePhoneFolderVideos, key = { "root_vid_${it.id}" }) { vid ->
+                val wp =
+                  PlaybackProgressStore.findInMap(
+                    records = watchProgressMap,
+                    localUri = vid.contentUri,
+                    title = vid.title,
+                  )
+                PhoneVideoRow(
+                  video = vid,
+                  watchProgress = wp,
+                  onPlay = {
+                    val resume = if (wp != null && !wp.isFinished) wp.positionMs else 0L
+                    navState.saveScroll(
+                      key = navState.currentScrollKey(),
+                      index = listState.firstVisibleItemIndex,
+                      offset = listState.firstVisibleItemScrollOffset,
+                    )
+                    onPlayPhoneVideo?.invoke(vid, resume, activePhoneFolderVideos)
+                      ?: onPlayLocalFile(vid.contentUri, vid.title)
+                  },
+                )
+              }
+            }
+          }
+        }
+
+        // 5. ALL FILES FLAT TAB
+        else -> {
+          if (filteredAllTasks.isEmpty()) {
+            item {
+              EmptyOfflineSectionCard(
+                title = "No Downloaded Files",
+                subtitle = "Download movies or series to watch offline anytime.",
+                actionLabel = "Browse Catalog",
+                onAction = onExploreMovies,
+              )
+            }
+          } else {
+            items(filteredAllTasks, key = { "all_${it.id}" }) { task ->
+              val localUri = task.localUri.orEmpty()
+              val wp =
+                if (task.isCompleted && task.isVideo) {
+                  PlaybackProgressStore.findInMap(
+                    records = watchProgressMap,
+                    movieId = task.movieId,
+                    season = task.seasonNumber,
+                    episode = task.episodeNumber,
+                    localUri = localUri,
+                    relativePath = task.relativePath,
+                    title = task.title,
+                  )
+                } else null
+              val isSelected = task.id in selectedIds
+              val metaText =
+                listOfNotNull(
+                  task.episodeCode,
+                  LocalPhoneVideoRepository.formatFileSize(task.bytesDownloaded)
+                    .takeIf { task.bytesDownloaded > 0L },
+                  task.qualityLabel.takeIf { it.isNotBlank() },
+                ).joinToString(" • ")
+
+              OfflineEpisodeOrMovieRow(
+                title = task.cleanDisplayTitle,
+                subtitleMeta = metaText,
+                artworkUrl = task.displayArtworkUrl,
+                localUri = localUri,
+                isSubtitle = task.isSubtitle,
+                hasSubBadge = false,
+                isCompletedVideo = task.isCompleted && task.isVideo,
+                watchProgress = wp,
+                isHighlighted = navState.selectedEpisodeUri == localUri && localUri.isNotBlank(),
+                selectionMode = selectionMode,
+                isSelected = isSelected,
+                itemTestTag = "download_item_${task.id}",
+                playTestTag = "play_offline_${task.id}",
+                checkboxTestTag = "download_checkbox_${task.id}",
+                onToggleSelect = {
+                  selectedIds = if (isSelected) selectedIds - task.id else selectedIds + task.id
+                },
+                onLongPress = {
+                  if (!selectionMode) {
+                    selectionMode = true
+                    selectedIds = setOf(task.id)
+                  }
+                },
+                onPlay = {
+                  val sKey =
+                    if (task.isSeriesFolder || (task.seasonNumber > 0 && task.episodeNumber > 0)) {
+                      "series_${task.folderName}"
+                    } else null
+                  launchOfflineTaskPlayback(task, sKey)
+                },
+                onDelete = {
+                  performDeleteTasks(listOf(task))
+                  onNotify("Removed ${task.title}")
+                },
+              )
+            }
+          }
+        }
+      }
+
+      // "For You" compact poster strip matching reference screenshot 3
+      if (!isInsideNestedView && forYouMovies.isNotEmpty()) {
+        item {
+          Column(
+            modifier = Modifier.padding(top = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Text(
+              text = "For You",
+              style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+              color = MaterialTheme.colorScheme.onBackground,
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+              items(forYouMovies.take(12), key = { "dl_foryou_${it.id}" }) { movie ->
+                Column(
+                  modifier =
+                    Modifier.width(106.dp)
+                      .clip(RoundedCornerShape(8.dp))
+                      .clickable { onOpenForYouMovie(movie) },
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  MoviePosterImage(
+                    imageUrl = movie.posterUrl,
+                    contentDescription = movie.title,
+                    modifier =
+                      Modifier.fillMaxWidth()
+                        .aspectRatio(2f / 3f)
+                        .clip(RoundedCornerShape(8.dp)),
+                  )
+                  Text(
+                    text = movie.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+            }
+          }
+        }
       }
     }
-    }
 
-    // STICKY MULTI-SELECT DELETE ACTION BAR FOR BOTH FOLDERS & FILES
-    if (selectionMode && hasItemsForCurrentView) {
+    // STICKY MULTI-SELECT DELETE ACTION BAR
+    val isSeriesListSelected =
+      navState.selectedTab == OfflineLibraryTab.TV_SERIES && openedSeries == null
+    if (selectionMode) {
       val selectedCount =
-        if (isFolderListMode) selectedFolderKeys.size else selectedIds.size
+        if (isSeriesListSelected) selectedFolderKeys.size else selectedIds.size
       val allSelected =
-        if (isFolderListMode) selectedFolderKeys.size == folders.size
-        else selectedIds.size == displayedTasks.size
+        if (isSeriesListSelected) {
+          seriesHierarchy.isNotEmpty() && selectedFolderKeys.size == seriesHierarchy.size
+        } else {
+          selectedIds.isNotEmpty()
+        }
       Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 6.dp,
@@ -616,7 +1613,7 @@ fun DownloadsScreen(
         ) {
           Text(
             text =
-              if (isFolderListMode) "$selectedCount folder(s) selected"
+              if (isSeriesListSelected) "$selectedCount series selected"
               else "$selectedCount file(s) selected",
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.onSurface,
@@ -627,22 +1624,30 @@ fun DownloadsScreen(
           ) {
             TextButton(
               onClick = {
-                if (isFolderListMode) {
+                if (isSeriesListSelected) {
                   selectedFolderKeys =
-                    if (allSelected) emptySet() else folders.map { it.key }.toSet()
+                    if (allSelected) emptySet() else seriesHierarchy.map { it.key }.toSet()
                 } else {
-                  selectedIds =
-                    if (allSelected) emptySet() else displayedTasks.map { it.id }.toSet()
+                  val targetTasks =
+                    when {
+                      openedSeries != null ->
+                        openedSeries.seasons
+                          .firstOrNull {
+                            it.seasonNumber == navState.seasonForSeries(openedSeries.key, 1)
+                          }
+                          ?.episodes
+                          ?.map { it.task }
+                          .orEmpty()
+                      navState.selectedTab == OfflineLibraryTab.MOVIES -> completedMovies
+                      else -> filteredAllTasks
+                    }
+                  selectedIds = if (allSelected) emptySet() else targetTasks.map { it.id }.toSet()
                 }
               },
               modifier =
                 Modifier.minimumInteractiveComponentSize().testTag("downloads_select_all_button"),
             ) {
-              Icon(
-                imageVector = Icons.Filled.SelectAll,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-              )
+              Icon(Icons.Filled.SelectAll, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(modifier = Modifier.width(4.dp))
               Text(if (allSelected) "Clear" else "Select All")
             }
@@ -650,10 +1655,12 @@ fun DownloadsScreen(
               enabled = selectedCount > 0,
               onClick = {
                 val toDelete =
-                  if (isFolderListMode) {
-                    folders.filter { it.key in selectedFolderKeys }.flatMap { it.items }
+                  if (isSeriesListSelected) {
+                    seriesHierarchy
+                      .filter { it.key in selectedFolderKeys }
+                      .flatMap { s -> s.allEpisodesOrdered.flatMap { listOf(it.task) + it.subtitleTasks } }
                   } else {
-                    displayedTasks.filter { it.id in selectedIds }
+                    tasks.filter { it.id in selectedIds }
                   }
                 val removed = performDeleteTasks(toDelete)
                 selectedIds = emptySet()
@@ -685,18 +1692,18 @@ fun DownloadsScreen(
   }
 }
 
-private data class FolderWatchSummary(
+private data class SeriesWatchSummary(
   val label: String,
   val progressFraction: Float,
   val isFinished: Boolean,
-  val hasPartialProgress: Boolean,
 )
 
-private fun summarizeFolderWatchProgress(
-  folder: DownloadFolderSummary,
+private fun summarizeSeriesWatchProgress(
+  series: OfflineSeriesSummary,
   records: Map<String, DownloadWatchProgress>,
-): FolderWatchSummary? {
-  val completedVideos = folder.items.filter { it.isVideo && it.isCompleted }
+): SeriesWatchSummary? {
+  val completedVideos =
+    series.allEpisodesOrdered.map { it.task }.filter { it.isVideo && it.isCompleted }
   if (completedVideos.isEmpty()) return null
 
   val paired =
@@ -714,675 +1721,91 @@ private fun summarizeFolderWatchProgress(
     }
   val finishedCount = paired.count { it.second?.isFinished == true }
   if (finishedCount == completedVideos.size) {
-    val label =
-      if (completedVideos.size == 1) "Finished"
-      else "Finished • All $finishedCount watched"
-    return FolderWatchSummary(
-      label = label,
+    return SeriesWatchSummary(
+      label = if (completedVideos.size == 1) "Finished" else "Finished • All $finishedCount watched",
       progressFraction = 1f,
       isFinished = true,
-      hasPartialProgress = false,
     )
   }
 
   val mostRecentActive =
-    paired
-      .filter { it.second?.isInProgress == true }
-      .maxByOrNull { it.second?.updatedAt ?: 0L }
-
+    paired.filter { it.second?.isInProgress == true }.maxByOrNull { it.second?.updatedAt ?: 0L }
   val activeVideo = mostRecentActive?.first
   val activeProg = mostRecentActive?.second
   if (activeVideo != null && activeProg != null) {
     val pct = activeProg.percentWatched
-    val prefix =
-      if (finishedCount > 0) "$finishedCount/${completedVideos.size} finished • " else ""
+    val prefix = if (finishedCount > 0) "$finishedCount/${completedVideos.size} finished • " else ""
     val epPart = activeVideo.episodeCode?.let { "$it • " } ?: ""
     val pctPart = if (pct > 0) "$pct% watched" else "In progress"
-    return FolderWatchSummary(
+    return SeriesWatchSummary(
       label = "${prefix}Continue Watching • $epPart$pctPart",
       progressFraction = activeProg.fraction.coerceIn(0.02f, 1f),
       isFinished = false,
-      hasPartialProgress = true,
     )
   }
 
   if (finishedCount > 0) {
-    return FolderWatchSummary(
+    return SeriesWatchSummary(
       label = "$finishedCount/${completedVideos.size} finished",
       progressFraction = finishedCount.toFloat() / completedVideos.size.toFloat(),
       isFinished = false,
-      hasPartialProgress = true,
     )
   }
 
-  return FolderWatchSummary(
+  return SeriesWatchSummary(
     label = "Ready to watch",
     progressFraction = 0f,
     isFinished = false,
-    hasPartialProgress = false,
   )
 }
 
 @Composable
-private fun DownloadArtworkThumbnail(
-  artworkUrl: String,
-  localVideoUri: String?,
-  isSubtitle: Boolean,
-  isSeriesFolder: Boolean,
+private fun EmptyOfflineSectionCard(
   title: String,
-  modifier: Modifier = Modifier,
+  subtitle: String,
+  actionLabel: String,
+  onAction: () -> Unit,
 ) {
-  val context = LocalContext.current
-  var extractedFrame by remember(localVideoUri, artworkUrl) { mutableStateOf<Bitmap?>(null) }
-
-  LaunchedEffect(localVideoUri, artworkUrl, isSubtitle) {
-    if (artworkUrl.isBlank() && !isSubtitle && !localVideoUri.isNullOrBlank()) {
-      extractedFrame = StreamDownloadManager.loadVideoFrameThumbnail(context, localVideoUri)
-    }
-  }
-
-  Box(
-    modifier =
-      modifier
-        .size(width = 60.dp, height = 88.dp)
-        .clip(MaterialTheme.shapes.medium)
-        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), MaterialTheme.shapes.medium),
-  ) {
-    val frame = extractedFrame
-    when {
-      artworkUrl.isNotBlank() -> {
-        MoviePosterImage(
-          imageUrl = artworkUrl,
-          contentDescription = title,
-          modifier = Modifier.fillMaxSize(),
-        )
-      }
-      frame != null -> {
-        Image(
-          bitmap = frame.asImageBitmap(),
-          contentDescription = title,
-          contentScale = ContentScale.Crop,
-          modifier = Modifier.fillMaxSize(),
-        )
-      }
-      else -> {
-        Box(
-          modifier = Modifier.fillMaxSize(),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector =
-              when {
-                isSubtitle -> Icons.Filled.ClosedCaption
-                isSeriesFolder -> Icons.Filled.VideoLibrary
-                else -> Icons.Filled.Movie
-              },
-            contentDescription = title,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(26.dp),
-          )
-        }
-      }
-    }
-
-    // Decan Movie corner logo badge on every downloaded item/folder card
-    Surface(
-      shape = MaterialTheme.shapes.extraSmall,
-      border = BorderStroke(1.dp, MaterialTheme.colorScheme.surface),
-      modifier =
-        Modifier.align(Alignment.TopStart)
-          .padding(4.dp)
-          .size(18.dp),
-    ) {
-      Image(
-        painter = painterResource(id = R.drawable.img_decan_launcher),
-        contentDescription = "Decan Movie",
-        contentScale = ContentScale.Crop,
-        modifier = Modifier.fillMaxSize(),
-      )
-    }
-  }
-}
-
-@Composable
-private fun EmptyDownloadsCard(onExploreMovies: () -> Unit) {
   Card(
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     shape = MaterialTheme.shapes.large,
     modifier = Modifier.fillMaxWidth(),
   ) {
     Column(
-      modifier = Modifier.fillMaxWidth().padding(28.dp),
+      modifier = Modifier.fillMaxWidth().padding(24.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       Surface(
         color = MaterialTheme.colorScheme.primaryContainer,
         shape = CircleShape,
-        modifier = Modifier.size(60.dp),
+        modifier = Modifier.size(56.dp),
       ) {
         Box(contentAlignment = Alignment.Center) {
           Icon(
             imageVector = Icons.Filled.FolderOpen,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(28.dp),
+            modifier = Modifier.size(26.dp),
           )
         }
       }
       Text(
-        text = "No Folders Downloaded Yet",
-        style = MaterialTheme.typography.titleLarge,
+        text = title,
+        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
         color = MaterialTheme.colorScheme.onSurface,
       )
       Text(
-        text = "Movies are placed in a Movies folder and multi-episode Series, Anime, or Dramas automatically create their own folder with matched .srt subtitles.",
-        style = MaterialTheme.typography.bodyMedium,
+        text = subtitle,
+        style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
       Button(
-        onClick = onExploreMovies,
+        onClick = onAction,
         shape = MaterialTheme.shapes.large,
-        modifier = Modifier.testTag("downloads_explore_button"),
+        modifier = Modifier.minimumInteractiveComponentSize().testTag("downloads_explore_button"),
       ) {
-        Text("Browse Catalog")
-      }
-    }
-  }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun DownloadFolderCard(
-  folder: DownloadFolderSummary,
-  watchSummary: FolderWatchSummary?,
-  selectionMode: Boolean,
-  isSelected: Boolean,
-  onToggleSelect: () -> Unit,
-  onLongPress: () -> Unit,
-  onOpenFolder: () -> Unit,
-  onDeleteFolder: () -> Unit,
-) {
-  val firstCompletedVideo =
-    remember(folder.items) {
-      folder.items.firstOrNull { it.isVideo && it.isCompleted && !it.localUri.isNullOrBlank() }
-    }
-  Card(
-    colors =
-      CardDefaults.cardColors(
-        containerColor =
-          if (selectionMode && isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-          else MaterialTheme.colorScheme.surfaceContainer,
-      ),
-    border =
-      if (selectionMode && isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-      else null,
-    shape = MaterialTheme.shapes.large,
-    modifier =
-      Modifier.fillMaxWidth()
-        .clip(MaterialTheme.shapes.large)
-        .combinedClickable(
-          onClick = { if (selectionMode) onToggleSelect() else onOpenFolder() },
-          onLongClick = onLongPress,
-        )
-        .testTag("download_folder_${folder.key}"),
-  ) {
-    Column(
-      modifier = Modifier.fillMaxWidth().padding(14.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        if (selectionMode) {
-          Checkbox(
-            checked = isSelected,
-            onCheckedChange = { onToggleSelect() },
-            modifier = Modifier.testTag("folder_checkbox_${folder.key}"),
-          )
-        }
-
-        DownloadArtworkThumbnail(
-          artworkUrl = folder.displayArtworkUrl,
-          localVideoUri = firstCompletedVideo?.localUri,
-          isSubtitle = false,
-          isSeriesFolder = folder.isSeriesFolder,
-          title = folder.folderName,
-        )
-
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.Folder,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.size(15.dp),
-            )
-            Text(
-              text = folder.folderName,
-              style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-              color = MaterialTheme.colorScheme.onSurface,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.weight(1f, fill = false),
-            )
-          }
-
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            Surface(
-              color = MaterialTheme.colorScheme.secondaryContainer,
-              shape = MaterialTheme.shapes.extraSmall,
-            ) {
-              Text(
-                text = folder.mediaType.uppercase(Locale.US),
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-              )
-            }
-            if (folder.releaseYear.isNotBlank()) {
-              Text(
-                text = folder.releaseYear,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            if (folder.genre.isNotBlank()) {
-              Text(
-                text = folder.genre.substringBefore(",").trim(),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          }
-
-          val sizeMb = folder.totalBytes / (1024.0 * 1024.0)
-          Text(
-            text = buildString {
-              append("${folder.videoCount} video(s)")
-              if (folder.subtitleCount > 0) append(" • ${folder.subtitleCount} CC (.srt)")
-              if (folder.activeCount > 0) append(" • ${folder.activeCount} downloading")
-              append(String.format(Locale.US, " • %.1f MB", sizeMb))
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-
-          if (watchSummary != null) {
-            Text(
-              text = watchSummary.label,
-              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-              color =
-                when {
-                  watchSummary.isFinished -> MaterialTheme.colorScheme.tertiary
-                  watchSummary.hasPartialProgress -> MaterialTheme.colorScheme.primary
-                  else -> MaterialTheme.colorScheme.onSurfaceVariant
-                },
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-        }
-
-        if (!selectionMode) {
-          IconButton(
-            onClick = onDeleteFolder,
-            modifier =
-              Modifier.minimumInteractiveComponentSize()
-                .testTag("delete_folder_${folder.key}"),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.Close,
-              contentDescription = "Remove folder downloads",
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-        }
-      }
-
-      if (watchSummary != null && (watchSummary.hasPartialProgress || watchSummary.isFinished)) {
-        LinearProgressIndicator(
-          progress = { watchSummary.progressFraction.coerceIn(0f, 1f) },
-          color =
-            if (watchSummary.isFinished) MaterialTheme.colorScheme.tertiary
-            else MaterialTheme.colorScheme.primary,
-          trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-          modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
-        )
-      }
-    }
-  }
-}
-
-@Composable
-private fun DownloadStatTile(
-  label: String,
-  value: String,
-  modifier: Modifier = Modifier,
-) {
-  Column(
-    modifier =
-      modifier
-        .clip(MaterialTheme.shapes.medium)
-        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-        .padding(vertical = 10.dp, horizontal = 8.dp),
-    horizontalAlignment = Alignment.CenterHorizontally,
-  ) {
-    Text(
-      text = value,
-      style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-      color = MaterialTheme.colorScheme.primary,
-    )
-    Text(
-      text = label,
-      style = MaterialTheme.typography.labelSmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-  }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun DownloadTaskCard(
-  task: DownloadTaskInfo,
-  hasMatchedCc: Boolean,
-  watchProgress: DownloadWatchProgress?,
-  selectionMode: Boolean,
-  isSelected: Boolean,
-  onToggleSelect: () -> Unit,
-  onLongPress: () -> Unit,
-  onPlayOffline: () -> Unit,
-  onPauseOrResume: () -> Unit,
-  onSaveToGallery: () -> Unit,
-  onDelete: () -> Unit,
-) {
-  Card(
-    colors =
-      CardDefaults.cardColors(
-        containerColor =
-          if (selectionMode && isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-          else MaterialTheme.colorScheme.surfaceContainer,
-      ),
-    border =
-      if (selectionMode && isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-      else null,
-    shape = MaterialTheme.shapes.large,
-    modifier =
-      Modifier.fillMaxWidth()
-        .clip(MaterialTheme.shapes.large)
-        .combinedClickable(
-          onClick = {
-            if (selectionMode) onToggleSelect()
-            else if (task.isCompleted && task.isVideo) onPlayOffline()
-          },
-          onLongClick = onLongPress,
-        )
-        .testTag("download_item_${task.id}"),
-  ) {
-    Column(
-      modifier = Modifier.fillMaxWidth().padding(14.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        if (selectionMode) {
-          Checkbox(
-            checked = isSelected,
-            onCheckedChange = { onToggleSelect() },
-            modifier = Modifier.testTag("download_checkbox_${task.id}"),
-          )
-        }
-
-        DownloadArtworkThumbnail(
-          artworkUrl = task.displayArtworkUrl,
-          localVideoUri = if (task.isCompleted && task.isVideo) task.localUri else null,
-          isSubtitle = task.isSubtitle,
-          isSeriesFolder = task.isSeriesFolder,
-          title = task.cleanDisplayTitle,
-        )
-
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          Text(
-            text = task.cleanDisplayTitle,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-          )
-
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            val episodeCode = task.episodeCode
-            if (!episodeCode.isNullOrBlank()) {
-              Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = MaterialTheme.shapes.extraSmall,
-              ) {
-                Text(
-                  text = episodeCode,
-                  style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                  color = MaterialTheme.colorScheme.onPrimaryContainer,
-                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-              }
-            }
-            if (task.qualityLabel.isNotBlank()) {
-              Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                shape = MaterialTheme.shapes.extraSmall,
-              ) {
-                Text(
-                  text = task.qualityLabel,
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.onSurface,
-                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-              }
-            }
-            Surface(
-              color = MaterialTheme.colorScheme.secondaryContainer,
-              shape = MaterialTheme.shapes.extraSmall,
-            ) {
-              Text(
-                text = if (task.isSubtitle) "CC .SRT" else task.mediaType.uppercase(Locale.US),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-              )
-            }
-          }
-
-          val sizeSummary =
-            if (task.totalBytes > 0L) {
-              String.format(
-                Locale.US,
-                "%.1f / %.1f MB",
-                task.bytesDownloaded / (1024.0 * 1024.0),
-                task.totalBytes / (1024.0 * 1024.0),
-              )
-            } else {
-              String.format(
-                Locale.US,
-                "%.1f MB",
-                task.bytesDownloaded / (1024.0 * 1024.0),
-              )
-            }
-          val statusText =
-            if (!task.reasonHint.isNullOrBlank()) "${task.statusLabel} • ${task.reasonHint}"
-            else "${task.statusLabel} • $sizeSummary"
-          Text(
-            text = statusText,
-            style = MaterialTheme.typography.bodySmall,
-            color =
-              when {
-                task.isCompleted -> MaterialTheme.colorScheme.primary
-                task.isFailed -> MaterialTheme.colorScheme.error
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-              },
-          )
-
-          if (hasMatchedCc) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Filled.ClosedCaption,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(13.dp),
-              )
-              Text(
-                text = "Offline CC matched & ready",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-              )
-            }
-          }
-
-          if (task.isCompleted && task.isVideo) {
-            val watchLabel = watchProgress?.statusLabel ?: "Ready to watch"
-            val isFinished = watchProgress?.isFinished == true
-            val isInProgress = watchProgress?.isInProgress == true
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(4.dp),
-              modifier = Modifier.testTag("download_watch_status_${task.id}"),
-            ) {
-              if (isFinished) {
-                Icon(
-                  imageVector = Icons.Filled.DoneAll,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.tertiary,
-                  modifier = Modifier.size(14.dp),
-                )
-              }
-              Text(
-                text = watchLabel,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color =
-                  when {
-                    isFinished -> MaterialTheme.colorScheme.tertiary
-                    isInProgress -> MaterialTheme.colorScheme.primary
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                  },
-              )
-            }
-          }
-        }
-
-        if (!selectionMode) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            if (task.isWorkManaged && task.isActive) {
-              val isPaused = task.status == DownloadManager.STATUS_PAUSED
-              IconButton(
-                onClick = onPauseOrResume,
-                modifier =
-                  Modifier.minimumInteractiveComponentSize()
-                    .testTag("pause_resume_download_${task.id}"),
-              ) {
-                Icon(
-                  imageVector = if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                  contentDescription = if (isPaused) "Resume download" else "Pause download",
-                  tint = MaterialTheme.colorScheme.primary,
-                )
-              }
-            } else if (task.isCompleted && task.isVideo && !task.localUri.isNullOrBlank()) {
-              IconButton(
-                onClick = onSaveToGallery,
-                modifier =
-                  Modifier.minimumInteractiveComponentSize().testTag("save_gallery_${task.id}"),
-              ) {
-                Icon(
-                  imageVector = Icons.Filled.PermMedia,
-                  contentDescription = "Save to Gallery",
-                  tint = MaterialTheme.colorScheme.secondary,
-                )
-              }
-              FilledTonalIconButton(
-                onClick = onPlayOffline,
-                colors =
-                  IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                  ),
-                modifier =
-                  Modifier.minimumInteractiveComponentSize().testTag("play_offline_${task.id}"),
-              ) {
-                Icon(
-                  imageVector =
-                    if (watchProgress?.isFinished == true) Icons.Filled.Replay
-                    else Icons.Filled.PlayArrow,
-                  contentDescription =
-                    when {
-                      watchProgress?.isFinished == true -> "Rewatch offline"
-                      watchProgress?.isInProgress == true -> "Continue watching offline"
-                      else -> "Play offline"
-                    },
-                )
-              }
-            } else if (task.isCompleted) {
-              Icon(
-                imageVector = Icons.Filled.CheckCircle,
-                contentDescription = "Completed",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(8.dp).size(20.dp),
-              )
-            }
-
-            IconButton(
-              onClick = onDelete,
-              modifier =
-                Modifier.minimumInteractiveComponentSize().testTag("delete_download_${task.id}"),
-            ) {
-              Icon(
-                imageVector = Icons.Filled.Close,
-                contentDescription = "Cancel or remove download",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-          }
-        }
-      }
-
-      if (task.isActive) {
-        if (task.totalBytes > 0L) {
-          LinearProgressIndicator(
-            progress = { task.progressFraction },
-            modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
-          )
-        } else {
-          LinearProgressIndicator(
-            modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
-          )
-        }
-      } else if (task.isCompleted && task.isVideo && watchProgress != null && (watchProgress.isInProgress || watchProgress.isFinished)) {
-        LinearProgressIndicator(
-          progress = {
-            if (watchProgress.isFinished) 1f else watchProgress.fraction.coerceIn(0.02f, 1f)
-          },
-          color =
-            if (watchProgress.isFinished) MaterialTheme.colorScheme.tertiary
-            else MaterialTheme.colorScheme.primary,
-          trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-          modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
-        )
+        Text(actionLabel)
       }
     }
   }

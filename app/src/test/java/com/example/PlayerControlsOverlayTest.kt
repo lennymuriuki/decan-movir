@@ -109,4 +109,100 @@ class PlayerControlsOverlayTest {
     assertTrue(ccClicked)
     assertTrue(fullscreenClicked)
   }
+
+  @Test
+  fun classifyDoubleTapZone_identifiesLeftCenterAndRightRegions() {
+    assertEquals(
+      com.example.ui.components.DoubleTapPlayerZone.LEFT,
+      com.example.ui.components.classifyDoubleTapZone(100f, 1000f),
+    )
+    assertEquals(
+      com.example.ui.components.DoubleTapPlayerZone.CENTER,
+      com.example.ui.components.classifyDoubleTapZone(500f, 1000f),
+    )
+    assertEquals(
+      com.example.ui.components.DoubleTapPlayerZone.RIGHT,
+      com.example.ui.components.classifyDoubleTapZone(900f, 1000f),
+    )
+  }
+
+  @Test
+  fun computeHorizontalSeekTargetMs_calculatesAndClampsSeekOffset() {
+    val forward =
+      com.example.ui.components.computeHorizontalSeekTargetMs(
+        startPositionMs = 30_000L,
+        dragDxPx = 250f,
+        containerWidthPx = 1000f,
+        durationMs = 200_000L,
+      )
+    assertTrue(forward > 30_000L)
+
+    val backwardClamped =
+      com.example.ui.components.computeHorizontalSeekTargetMs(
+        startPositionMs = 1_000L,
+        dragDxPx = -500f,
+        containerWidthPx = 1000f,
+        durationMs = 200_000L,
+      )
+    assertEquals(0L, backwardClamped)
+  }
+
+  @Test
+  fun playerControlsOverlay_showsSeekGestureHudWhenSwipingHorizontally() {
+    val seekHudState =
+      PlayerOverlayState(
+        title = "Cinema Feature",
+        subtitleLine = "1080p",
+        isPlaying = true,
+        isBuffering = false,
+        isLoadingMedia = false,
+        isFullscreen = false,
+        isLocked = false,
+        controlsVisible = false,
+        zoomFill = false,
+        hasPlaybackUrl = true,
+        canGoPrevious = false,
+        canGoNext = false,
+        canDownload = false,
+        ccActive = false,
+        currentPositionMs = 45_000L,
+        durationMs = 120_000L,
+        bufferedFraction = 0.6f,
+        volume = 0.8f,
+        isMuted = false,
+        activeCaptionText = null,
+        seekFeedbackText = "+18s",
+        upNextSeconds = null,
+        gestureHudType = com.example.ui.components.PlayerHudGestureType.SEEK,
+        gestureHudFraction = 0.525f,
+        gestureSeekLabel = "01:03 (+18s)",
+      )
+    composeTestRule.setContent {
+      MaterialTheme {
+        PlayerControlsOverlay(
+          state = seekHudState,
+          onBack = {},
+          onPlayPause = {},
+          onPrevious = {},
+          onNext = {},
+          onSeekBy = {},
+          onSeekTo = {},
+          onToggleMute = {},
+          onVolumeChange = {},
+          onToggleFullscreen = {},
+          onToggleLock = {},
+          onToggleZoomFill = {},
+          onOpenSubtitles = {},
+          onOpenSettings = {},
+          onOpenDownload = {},
+          onOpenExternal = {},
+          onPlayNextNow = {},
+          onDismissUpNext = {},
+          onControlInteraction = {},
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("player_gesture_hud").assertIsDisplayed()
+  }
 }

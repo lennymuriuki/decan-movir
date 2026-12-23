@@ -7,9 +7,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -67,6 +68,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,11 +87,43 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 enum class PlayerHudGestureType {
   VOLUME,
   BRIGHTNESS,
+  SEEK,
+}
+
+enum class DoubleTapPlayerZone {
+  LEFT,
+  CENTER,
+  RIGHT,
+}
+
+fun classifyDoubleTapZone(tapX: Float, containerWidthPx: Float): DoubleTapPlayerZone {
+  val safeWidth = containerWidthPx.coerceAtLeast(1f)
+  val ratio = (tapX / safeWidth).coerceIn(0f, 1f)
+  return when {
+    ratio < 0.35f -> DoubleTapPlayerZone.LEFT
+    ratio > 0.65f -> DoubleTapPlayerZone.RIGHT
+    else -> DoubleTapPlayerZone.CENTER
+  }
+}
+
+fun computeHorizontalSeekTargetMs(
+  startPositionMs: Long,
+  dragDxPx: Float,
+  containerWidthPx: Float,
+  durationMs: Long,
+): Long {
+  if (durationMs <= 0L) return 0L
+  val safeWidth = containerWidthPx.coerceAtLeast(1f)
+  val sweepRangeMs = durationMs.coerceAtMost(120_000L).toDouble()
+  val deltaMs = ((dragDxPx / safeWidth) * sweepRangeMs).toLong()
+  return (startPositionMs + deltaMs).coerceIn(0L, durationMs)
 }
 
 data class PlayerOverlayState(
@@ -121,26 +155,40 @@ data class PlayerOverlayState(
   val upNextSeconds: Int?,
   val gestureHudType: PlayerHudGestureType?,
   val gestureHudFraction: Float,
+  val gestureSeekLabel: String? = null,
   val canEnterPip: Boolean = true,
 )
 
 @Composable
 fun PlayerGestureLayer(
   isLocked: Boolean,
+  currentPositionMs: Long = 0L,
+  durationMs: Long = 0L,
   onToggleControls: () -> Unit,
   onDoubleTapSeek: (deltaMs: Long) -> Unit,
+  onDoubleTapPlayPause: () -> Unit = {},
   onVerticalVolumeDrag: (deltaFraction: Float) -> Unit,
   onVerticalBrightnessDrag: (deltaFraction: Float) -> Unit,
+  onHorizontalSeekPreview: (targetMs: Long, deltaMs: Long) -> Unit = { _, _ -> },
+  onHorizontalSeekCommit: (targetMs: Long) -> Unit = {},
   onGestureDragEnd: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var widthPx by remember { mutableFloatStateOf(1f) }
   var heightPx by remember { mutableFloatStateOf(1f) }
+  val latestPosMs by rememberUpdatedState(currentPositionMs)
+  val latestDurMs by rememberUpdatedState(durationMs)
+  val latestOnVolumeDrag by rememberUpdatedState(onVerticalVolumeDrag)
+  val latestOnBrightnessDrag by rememberUpdatedState(onVerticalBrightnessDrag)
+  val latestOnSeekPreview by rememberUpdatedState(onHorizontalSeekPreview)
+  val latestOnSeekCommit by rememberUpdatedState(onHorizontalSeekCommit)
+  val latestOnDragEnd by rememberUpdatedState(onGestureDragEnd)
 
   Box(
     modifier =
       modifier
         .fillMaxSize()
+        .testTag("player_gesture_layer")
         .onSizeChanged { size ->
           widthPx = size.width.toFloat().coerceAtLeast(1f)
           heightPx = size.height.toFloat().coerceAtLeast(1f)
@@ -150,29 +198,78 @@ fun PlayerGestureLayer(
             onTap = { onToggleControls() },
             onDoubleTap = { offset ->
               if (isLocked) return@detectTapGestures
-              val delta = if (offset.x < widthPx / 2f) -10_000L else 10_000L
-              onDoubleTapSeek(delta)
+              when (classifyDoubleTapZone(offset.x, widthPx)) {
+                DoubleTapPlayerZone.LEFT -> onDoubleTapSeek(-10_000L)
+                DoubleTapPlayerZone.CENTER -> onDoubleTapPlayPause()
+                DoubleTapPlayerZone.RIGHT -> onDoubleTapSeek(10_000L)
+              }
             },
           )
         }
         .pointerInput(isLocked) {
           if (isLocked) return@pointerInput
-          var dragOnRight = true
-          detectVerticalDragGestures(
-            onDragStart = { startOffset ->
-              dragOnRight = startOffset.x >= widthPx / 2f
-            },
-            onVerticalDrag = { _, dragAmount ->
-              val deltaFraction = -dragAmount / (heightPx * 0.75f)
-              if (dragOnRight) {
-                onVerticalVolumeDrag(deltaFraction)
-              } else {
-                onVerticalBrightnessDrag(deltaFraction)
+          awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val touchSlop = viewConfiguration.touchSlop
+            val dragOnRight = down.position.x >= widthPx / 2f
+            val seekStartMs = latestPosMs
+            val durMs = latestDurMs
+            var axis = 0 // 0 = undecided, 1 = horizontal seek, 2 = vertical brightness/volume
+            var totalDx = 0f
+            var totalDy = 0f
+            var seekTotalDx = 0f
+            var latestSeekTargetMs = seekStartMs
+
+            while (true) {
+              val event = awaitPointerEvent()
+              val change = event.changes.firstOrNull { it.id == down.id } ?: break
+              if (!change.pressed) break
+              val delta = change.position - change.previousPosition
+
+              if (axis == 0) {
+                totalDx += delta.x
+                totalDy += delta.y
+                if (hypot(totalDx, totalDy) > touchSlop) {
+                  if (abs(totalDx) > abs(totalDy) && durMs > 0L) {
+                    axis = 1
+                    seekTotalDx = totalDx
+                    latestSeekTargetMs =
+                      computeHorizontalSeekTargetMs(seekStartMs, seekTotalDx, widthPx, durMs)
+                    latestOnSeekPreview(latestSeekTargetMs, latestSeekTargetMs - seekStartMs)
+                    change.consume()
+                  } else {
+                    axis = 2
+                    val fracDelta = -totalDy / (heightPx * 0.75f)
+                    if (dragOnRight) latestOnVolumeDrag(fracDelta)
+                    else latestOnBrightnessDrag(fracDelta)
+                    change.consume()
+                  }
+                }
+              } else if (axis == 1) {
+                if (delta.x != 0f) {
+                  seekTotalDx += delta.x
+                  latestSeekTargetMs =
+                    computeHorizontalSeekTargetMs(seekStartMs, seekTotalDx, widthPx, durMs)
+                  latestOnSeekPreview(latestSeekTargetMs, latestSeekTargetMs - seekStartMs)
+                  change.consume()
+                }
+              } else if (axis == 2) {
+                if (delta.y != 0f) {
+                  val fracDelta = -delta.y / (heightPx * 0.75f)
+                  if (dragOnRight) latestOnVolumeDrag(fracDelta)
+                  else latestOnBrightnessDrag(fracDelta)
+                  change.consume()
+                }
               }
-            },
-            onDragEnd = { onGestureDragEnd() },
-            onDragCancel = { onGestureDragEnd() },
-          )
+            }
+
+            if (axis == 1 && durMs > 0L) {
+              latestOnSeekCommit(latestSeekTargetMs)
+            }
+            if (axis != 0) {
+              latestOnDragEnd()
+            }
+          }
         }
   )
 }
@@ -245,6 +342,7 @@ fun PlayerControlsOverlay(
         color = Color.Black.copy(alpha = 0.80f),
         shape = MaterialTheme.shapes.large,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+        modifier = Modifier.testTag("player_gesture_hud"),
       ) {
         Row(
           modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
@@ -257,6 +355,7 @@ fun PlayerControlsOverlay(
                 PlayerHudGestureType.VOLUME ->
                   volumeIconFor(volume = state.gestureHudFraction, isMuted = pct == 0)
                 PlayerHudGestureType.BRIGHTNESS -> Icons.Filled.BrightnessHigh
+                PlayerHudGestureType.SEEK -> Icons.Filled.Forward10
                 null -> Icons.AutoMirrored.Filled.VolumeUp
               },
             contentDescription = null,
@@ -268,6 +367,7 @@ fun PlayerControlsOverlay(
               when (type) {
                 PlayerHudGestureType.VOLUME -> "Volume $pct%"
                 PlayerHudGestureType.BRIGHTNESS -> "Brightness $pct%"
+                PlayerHudGestureType.SEEK -> state.gestureSeekLabel.orEmpty()
                 null -> ""
               },
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),

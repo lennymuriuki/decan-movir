@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -84,6 +86,7 @@ fun SearchScreen(
   onRemoveRecentSearch: (String) -> Unit = {},
   onClearRecentSearches: () -> Unit = {},
   onResetAllFilters: () -> Unit = {},
+  gridState: LazyGridState = rememberLazyGridState(),
 ) {
   val keyboardController = LocalSoftwareKeyboardController.current
   val focusManager = LocalFocusManager.current
@@ -449,6 +452,7 @@ fun SearchScreen(
       }
       else -> {
         LazyVerticalGrid(
+          state = gridState,
           columns = GridCells.Adaptive(minSize = 108.dp),
           contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 28.dp),
           horizontalArrangement = Arrangement.spacedBy(10.dp),

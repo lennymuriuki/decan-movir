@@ -10,9 +10,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.runComposeUiTest
-import com.decanmovie.desktop.data.remote.DesktopGitHubReleaseInfo
 import com.decanmovie.desktop.data.remote.DesktopHomeCatalogResult
-import com.decanmovie.desktop.data.remote.WindowsReleaseAsset
 import com.decanmovie.desktop.data.store.DesktopAppStorage
 import com.decanmovie.desktop.media.LocalEnableDesktopVideoSurface
 import com.decanmovie.desktop.model.DesktopDestination
@@ -20,14 +18,11 @@ import com.decanmovie.desktop.model.Movie
 import com.decanmovie.desktop.model.PlaybackHistoryItem
 import com.decanmovie.desktop.ui.screens.DesktopVerticalDramaPlayerScreen
 import com.decanmovie.desktop.ui.screens.HomeScreen
-import com.decanmovie.desktop.ui.screens.UpdateAvailableDialog
 import com.decanmovie.desktop.ui.theme.DecanDesktopTheme
 import com.decanmovie.desktop.viewmodel.ActiveDesktopOverlay
 import com.decanmovie.desktop.viewmodel.DesktopAppController
-import com.decanmovie.desktop.viewmodel.DesktopUpdateState
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalTestApi::class)
@@ -37,7 +32,6 @@ class DesktopUiAndNavigationTest {
     val tmpDir = Files.createTempDirectory("decan_ui_nav").toFile()
     try {
       val storage = DesktopAppStorage(baseDir = tmpDir)
-      storage.updateSettings { it.copy(autoCheckUpdates = false) }
       val controller = DesktopAppController(storage = storage)
 
       setContent {
@@ -131,7 +125,6 @@ class DesktopUiAndNavigationTest {
     val tmpDir = Files.createTempDirectory("decan_ui_players").toFile()
     try {
       val storage = DesktopAppStorage(baseDir = tmpDir)
-      storage.updateSettings { it.copy(autoCheckUpdates = false) }
       val controller = DesktopAppController(storage = storage)
 
       setContent {
@@ -172,49 +165,10 @@ class DesktopUiAndNavigationTest {
   }
 
   @Test
-  fun updateDialogShowsWindowsAssetsAndHidesAndroidApk() = runComposeUiTest {
-    val release =
-      DesktopGitHubReleaseInfo(
-        tagName = "v1.4.0",
-        title = "Decan Movie v1.4.0",
-        changelog = "Added smoother vertical drama transitions.",
-        publishedAt = "2026-11-20",
-        htmlUrl = "https://github.com/lennymuriuki/decan-movir/releases/tag/v1.4.0",
-        isPrerelease = false,
-        assets =
-          listOf(
-            WindowsReleaseAsset("decan-movie-android.apk", "https://example.com/a.apk", 42.0),
-            WindowsReleaseAsset("Decan-Movie-Setup.exe", "https://example.com/Decan-Movie-Setup.exe", 91.2, sha256 = "b".repeat(64)),
-          ),
-        isNewerThanCurrent = true,
-      )
-    var downloadTriggered = false
-
-    setContent {
-      DecanDesktopTheme {
-        UpdateAvailableDialog(
-          updateState = DesktopUpdateState(currentVersion = "1.1.0", latestRelease = release, showUpdateDialog = true),
-          preferPortable = false,
-          onDismiss = {},
-          onDownload = { asset, _, _ ->
-            downloadTriggered = asset?.name == "Decan-Movie-Setup.exe"
-          },
-          onInstall = {},
-        )
-      }
-    }
-
-    onNodeWithText("Decan-Movie-Setup.exe").assertIsDisplayed()
-    onNodeWithTag("update_dialog_download_btn").performClick()
-    assertTrue(downloadTriggered)
-  }
-
-  @Test
   fun verticalDramaPlayerExposesNavigationAndActionControls() = runComposeUiTest {
     val tmpDir = Files.createTempDirectory("decan_ui_vdp").toFile()
     try {
       val storage = DesktopAppStorage(baseDir = tmpDir)
-      storage.updateSettings { it.copy(autoCheckUpdates = false) }
       val controller = DesktopAppController(storage = storage)
       val drama = Movie(id = "mbox_vd_1", title = "Silent Promise", genre = "Drama, Romance", mediaType = "Drama")
       controller.catalogRepository.cacheMovie(drama)

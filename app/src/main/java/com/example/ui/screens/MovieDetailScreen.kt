@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
 import com.example.data.settings.DownloadStorageLocation
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -384,29 +386,46 @@ fun MovieDetailScreen(
           .padding(horizontal = 20.dp, vertical = 18.dp),
       verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-      FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth(),
       ) {
-        MetadataChip(text = activeMovie.genre)
-        if (activeMovie.releaseYear.isNotBlank()) MetadataChip(text = activeMovie.releaseYear)
-        if (activeMovie.runtimeMinutes > 0) MetadataChip(text = "${activeMovie.runtimeMinutes} min")
-        if (!activeMovie.imdbRating.isNullOrBlank()) {
-          Surface(
-            color = MaterialTheme.colorScheme.primaryContainer,
-            shape = MaterialTheme.shapes.small,
+        val ratingVal = activeMovie.imdbRating?.takeIf { it.isNotBlank() }
+        if (ratingVal != null) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
           ) {
+            Icon(
+              imageVector = Icons.Filled.Star,
+              contentDescription = "Rating",
+              tint = Color(0xFFFBBF24),
+              modifier = Modifier.size(15.dp),
+            )
             Text(
-              text = "IMDb ${activeMovie.imdbRating}",
-              style = MaterialTheme.typography.labelMedium,
-              color = MaterialTheme.colorScheme.onPrimaryContainer,
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+              text = ratingVal,
+              style = MaterialTheme.typography.bodySmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+              color = Color(0xFFFBBF24),
             )
           }
         }
-        if (activeMovie.contentRating.isNotBlank()) MetadataChip(text = activeMovie.contentRating)
-        if (!activeMovie.priceFormatted.isNullOrBlank()) {
-          MetadataChip(text = activeMovie.priceFormatted)
+        val metaLine =
+          listOfNotNull(
+            activeMovie.releaseYear.takeIf { it.isNotBlank() },
+            activeMovie.country?.takeIf { it.isNotBlank() },
+            activeMovie.genre.takeIf { it.isNotBlank() },
+            if (activeMovie.runtimeMinutes > 0) "${activeMovie.runtimeMinutes}m" else null,
+          )
+        if (metaLine.isNotEmpty()) {
+          val prefix = if (ratingVal != null) "| " else ""
+          Text(
+            text = prefix + metaLine.joinToString(" | "),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
       }
 
@@ -432,13 +451,13 @@ fun MovieDetailScreen(
               onOpenPlayer(activeMovie, selectedSeason, selectedEpisode)
             }
           },
-          shape = MaterialTheme.shapes.large,
+          shape = RoundedCornerShape(10.dp),
           colors =
             ButtonDefaults.buttonColors(
               containerColor = MaterialTheme.colorScheme.primary,
               contentColor = MaterialTheme.colorScheme.onPrimary,
             ),
-          modifier = Modifier.weight(1.3f).height(52.dp).testTag("detail_watch_theater_button"),
+          modifier = Modifier.weight(1.3f).height(50.dp).testTag("detail_watch_theater_button"),
         ) {
           Icon(
             imageVector = Icons.Filled.PlayArrow,
@@ -465,8 +484,13 @@ fun MovieDetailScreen(
           FilledTonalButton(
             onClick = { showBatchSheet = true },
             enabled = !streamOnlyMovie,
-            shape = MaterialTheme.shapes.large,
-            modifier = Modifier.weight(1f).height(52.dp).testTag("detail_batch_download_button"),
+            shape = RoundedCornerShape(10.dp),
+            colors =
+              ButtonDefaults.filledTonalButtonColors(
+                containerColor = Color(0xFF1F222A),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+              ),
+            modifier = Modifier.weight(1f).height(50.dp).testTag("detail_batch_download_button"),
           ) {
             Icon(
               imageVector = Icons.Filled.DownloadForOffline,
@@ -475,7 +499,7 @@ fun MovieDetailScreen(
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-              text = if (streamOnlyMovie) "Stream-Only" else "Batch DL",
+              text = if (streamOnlyMovie) "Stream-Only" else "Download",
               style = MaterialTheme.typography.labelLarge,
             )
           }

@@ -4,7 +4,7 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,19 +33,14 @@ import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,7 +49,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -75,6 +69,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -83,17 +78,21 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.BuildConfig
+import com.example.R
 import com.example.auth.GoogleSignInButton
 import com.example.auth.isGoogleSignInConfigured
 import com.example.data.cache.MediaResourceCacheManager
 import com.example.data.download.StreamDownloadManager
-import com.example.data.remote.GitHubReleaseAsset
-import com.example.data.remote.GitHubUpdateRepository
 import com.example.data.settings.AppSettings
 import com.example.data.settings.AppThemeMode
 import com.example.data.settings.DownloadStorageLocation
 import com.example.notifications.DecanNotificationManager
-import com.example.ui.viewmodel.UpdateUiState
+import com.example.ui.theme.AmberGold
+import com.example.ui.theme.CobaltBlue
+import com.example.ui.theme.CoralRose
+import com.example.ui.theme.MintEmerald
+import com.example.ui.theme.OceanSky
+import com.example.ui.theme.VioletIndigo
 import com.example.util.AppCrashLogStore
 import com.example.util.UrlValidator
 import java.text.SimpleDateFormat
@@ -104,7 +103,6 @@ import java.util.Locale
 @Composable
 fun SettingsScreen(
   appSettings: AppSettings,
-  updateState: UpdateUiState,
   isFirebaseConfigured: Boolean,
   isSignedIn: Boolean,
   userDisplayName: String?,
@@ -131,13 +129,8 @@ fun SettingsScreen(
   onExportBackupJson: () -> String = { "" },
   onImportBackupJson: (String) -> Unit = {},
   onSetEnableDownloadNotifications: (Boolean) -> Unit,
-  onSetEnableReleaseNotifications: (Boolean) -> Unit,
   onSetEnableTrendingNotifications: (Boolean) -> Unit,
-  onSetAutoCheckUpdates: (Boolean) -> Unit = {},
   onSendTestNotification: () -> Unit,
-  onCheckUpdates: () -> Unit,
-  onDownloadInstallUpdate: (asset: GitHubReleaseAsset?, fallbackUrl: String, tag: String) -> Unit = { _, _, _ -> },
-  onInstallDownloadedApk: (String) -> Unit = {},
   onNotify: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -393,8 +386,8 @@ fun SettingsScreen(
               Spacer(modifier = Modifier.width(8.dp))
               Text("Sign Out of Google Account")
             }
-          } else if (isFirebaseConfigured) {
-            if (canSignIn) {
+          } else {
+            if (isFirebaseConfigured && canSignIn) {
               GoogleSignInButton(
                 onAuthSuccess = onAuthSuccess,
                 onAuthError = { msg -> onNotify(msg) },
@@ -431,7 +424,7 @@ fun SettingsScreen(
             Icon(
               imageVector = Icons.Filled.NotificationsActive,
               contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
+              tint = AmberGold,
             )
             Text(
               text = "Notifications & Alerts",
@@ -455,12 +448,6 @@ fun SettingsScreen(
             subtitle = "Notify when queued movies, episodes, and .srt subtitles complete",
             checked = appSettings.enableDownloadNotifications,
             onCheckedChange = onSetEnableDownloadNotifications,
-          )
-          SettingToggleRow(
-            title = "App Update Alerts",
-            subtitle = "Notify whenever a newer version of Decan Movie is available",
-            checked = appSettings.enableReleaseNotifications,
-            onCheckedChange = onSetEnableReleaseNotifications,
           )
           SettingToggleRow(
             title = "Trending Cinema Picks",
@@ -490,370 +477,6 @@ fun SettingsScreen(
       }
     }
 
-    // Application Updates Card
-    item {
-      var showFullReleaseNotes by remember { mutableStateOf(false) }
-      val effectiveLastCheckMs =
-        maxOf(updateState.lastCheckedAtMs, appSettings.lastUpdateCheckMs)
-      val formattedLastCheck =
-        remember(effectiveLastCheckMs) { formatUpdateTimestamp(effectiveLastCheckMs) }
-
-      Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        shape = MaterialTheme.shapes.large,
-        modifier = Modifier.fillMaxWidth().testTag("application_updates_card"),
-      ) {
-        Column(
-          modifier = Modifier.padding(16.dp),
-          verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.SystemUpdate,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
-            )
-            Text(
-              text = "Application Updates",
-              style = MaterialTheme.typography.titleMedium,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
-          }
-
-          Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Column(
-              modifier = Modifier.padding(12.dp),
-              verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-              ) {
-                Text(
-                  text = "Installed version",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                  text = "v${BuildConfig.VERSION_NAME}",
-                  style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                  color = MaterialTheme.colorScheme.onSurface,
-                  modifier = Modifier.testTag("settings_installed_version"),
-                )
-              }
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-              ) {
-                Text(
-                  text = "Latest available",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                  text =
-                    when {
-                      updateState.isChecking -> "Checking…"
-                      updateState.latestRelease != null -> updateState.latestRelease.tagName
-                      else -> "Not checked yet"
-                    },
-                  style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                  color =
-                    if (updateState.hasUpdate) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurface,
-                  modifier = Modifier.testTag("settings_latest_version"),
-                )
-              }
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-              ) {
-                Text(
-                  text = "Last update check",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                  text = formattedLastCheck,
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  modifier = Modifier.testTag("settings_last_update_check"),
-                )
-              }
-            }
-          }
-
-          SettingToggleRow(
-            title = "Automatic Update Checking",
-            subtitle = "Check GitHub releases automatically when opening Decan Movie",
-            checked = appSettings.autoCheckUpdates,
-            onCheckedChange = onSetAutoCheckUpdates,
-            toggleTestTag = "auto_check_updates_switch",
-          )
-
-          Button(
-            onClick = onCheckUpdates,
-            enabled = !updateState.isChecking,
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.fillMaxWidth().testTag("check_updates_button"),
-          ) {
-            if (updateState.isChecking) {
-              CircularProgressIndicator(
-                color = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 2.dp,
-              )
-              Spacer(modifier = Modifier.width(8.dp))
-              Text("Checking for Updates…")
-            } else {
-              Icon(
-                imageVector = Icons.Filled.Refresh,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-              )
-              Spacer(modifier = Modifier.width(8.dp))
-              Text("Check for Updates")
-            }
-          }
-
-          val latest = updateState.latestRelease
-          if (latest != null) {
-            val preferredAsset =
-              GitHubUpdateRepository.selectCompatibleApkAsset(
-                assets = latest.assets,
-                isDebugBuild = BuildConfig.DEBUG,
-              )
-            val isDownloadedForLatest =
-              !updateState.downloadedApkPath.isNullOrBlank() &&
-                updateState.downloadedReleaseTag == latest.tagName
-
-            Surface(
-              color =
-                if (latest.isNewerThanCurrent) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surfaceContainerHigh,
-              shape = MaterialTheme.shapes.medium,
-              modifier = Modifier.fillMaxWidth(),
-            ) {
-              Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                  Icon(
-                    imageVector = Icons.Filled.NewReleases,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                  )
-                  Text(
-                    text =
-                      if (latest.isNewerThanCurrent) "Update Available: ${latest.tagName}"
-                      else "You're up to date (${latest.tagName})",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                  )
-                }
-
-                if (latest.changelog.isNotBlank()) {
-                  Text(
-                    text =
-                      if (showFullReleaseNotes) latest.changelog
-                      else latest.changelog.take(260),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-
-                if (preferredAsset != null) {
-                  val sizeText =
-                    if (preferredAsset.sizeMb > 0.0) " (${preferredAsset.sizeMb} MB)" else ""
-                  val shaBadge =
-                    if (preferredAsset.hasValidChecksum) " • SHA-256 Verified"
-                    else " • Missing SHA-256 (Download blocked)"
-                  Text(
-                    text = "Package: ${preferredAsset.name}$sizeText$shaBadge",
-                    style = MaterialTheme.typography.labelSmall,
-                    color =
-                      if (preferredAsset.hasValidChecksum) MaterialTheme.colorScheme.primary
-                      else MaterialTheme.colorScheme.error,
-                  )
-                }
-
-                if (updateState.isDownloadingApk) {
-                  LinearProgressIndicator(
-                    progress = { updateState.downloadProgress },
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                  )
-                  Text(
-                    text =
-                      "Downloading update (${(updateState.downloadProgress * 100).toInt()}%)…",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                  )
-                } else if (isDownloadedForLatest && !updateState.downloadedApkPath.isNullOrBlank()) {
-                  Button(
-                    onClick = { onInstallDownloadedApk(updateState.downloadedApkPath) },
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth().testTag("install_downloaded_apk_button"),
-                  ) {
-                    Icon(
-                      imageVector = Icons.Filled.SystemUpdate,
-                      contentDescription = null,
-                      modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Install Update (${latest.tagName})")
-                  }
-                } else if (latest.isNewerThanCurrent) {
-                  val canDownloadVerifiedAsset =
-                    preferredAsset != null && preferredAsset.hasValidChecksum
-                  FilledTonalButton(
-                    onClick = {
-                      if (canDownloadVerifiedAsset && preferredAsset != null) {
-                        onDownloadInstallUpdate(preferredAsset, latest.htmlUrl, latest.tagName)
-                      } else {
-                        UrlValidator.openExternalUrl(
-                          context = context,
-                          rawUrl = latest.htmlUrl,
-                          requireGitHubUpdateHost = true,
-                        ).onFailure { onNotify(it.localizedMessage ?: "Invalid GitHub release link") }
-                      }
-                    },
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth().testTag("download_latest_update_button"),
-                  ) {
-                    Icon(
-                      imageVector =
-                        if (canDownloadVerifiedAsset) Icons.Filled.SystemUpdate
-                        else Icons.AutoMirrored.Filled.OpenInNew,
-                      contentDescription = null,
-                      modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                      when {
-                        canDownloadVerifiedAsset -> "Download Verified Update"
-                        preferredAsset != null -> "Checksum Missing — View Release"
-                        else -> "View Update Details"
-                      }
-                    )
-                  }
-                }
-
-                if (!updateState.installStatusMessage.isNullOrBlank()) {
-                  Text(
-                    text = updateState.installStatusMessage,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                  )
-                }
-
-                if (!updateState.downloadErrorMessage.isNullOrBlank()) {
-                  Text(
-                    text = updateState.downloadErrorMessage,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                  )
-                }
-
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                  if (latest.changelog.length > 260) {
-                    OutlinedButton(
-                      onClick = { showFullReleaseNotes = !showFullReleaseNotes },
-                      shape = MaterialTheme.shapes.medium,
-                      modifier = Modifier.weight(1f),
-                    ) {
-                      Text(if (showFullReleaseNotes) "Show Less" else "Release Notes")
-                    }
-                  }
-                  if (latest.htmlUrl.isNotBlank()) {
-                    OutlinedButton(
-                      onClick = {
-                        UrlValidator.openExternalUrl(
-                          context = context,
-                          rawUrl = latest.htmlUrl,
-                          requireGitHubUpdateHost = true,
-                        ).onFailure { onNotify("Could not open GitHub release") }
-                      },
-                      shape = MaterialTheme.shapes.medium,
-                      modifier = Modifier.weight(1f).testTag("settings_view_release_notes_button"),
-                    ) {
-                      Text("View Release Notes")
-                    }
-                  }
-                }
-              }
-            }
-          } else if (updateState.checkedOnce && updateState.errorMessage == null) {
-            Text(
-              text = "No new updates available right now.",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          } else if (updateState.errorMessage != null) {
-            Text(
-              text = updateState.errorMessage,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-
-          if (updateState.recentReleases.isNotEmpty()) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text(
-              text = "Version History",
-              style = MaterialTheme.typography.labelLarge,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
-            updateState.recentReleases.take(4).forEach { rel ->
-              Row(
-                modifier =
-                  Modifier.fillMaxWidth()
-                    .clickable {
-                      UrlValidator.openExternalUrl(
-                        context = context,
-                        rawUrl = rel.htmlUrl,
-                        requireGitHubUpdateHost = true,
-                      ).onFailure { onNotify("Could not open release page") }
-                    }
-                    .padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Text(
-                  text = "• ${rel.tagName} — ${rel.title}",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                  modifier = Modifier.weight(1f),
-                )
-                Icon(
-                  imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                  contentDescription = "Open version",
-                  tint = MaterialTheme.colorScheme.primary,
-                  modifier = Modifier.size(14.dp),
-                )
-              }
-            }
-          }
-        }
-      }
-    }
-
     // Playback & Theater Settings Card
     item {
       Card(
@@ -872,7 +495,7 @@ fun SettingsScreen(
             Icon(
               imageVector = Icons.Filled.PlayCircle,
               contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
+              tint = CobaltBlue,
             )
             Text(
               text = "Theater Playback & Downloads",
@@ -1023,7 +646,7 @@ fun SettingsScreen(
               Icon(
                 imageVector = Icons.Filled.Storage,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = MintEmerald,
               )
               Text(
                 text = "Storage & Media Cache",
@@ -1099,7 +722,7 @@ fun SettingsScreen(
             Icon(
               imageVector = Icons.Filled.SaveAlt,
               contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
+              tint = OceanSky,
             )
             Text(
               text = "Backup & Restore (JSON)",
@@ -1175,7 +798,7 @@ fun SettingsScreen(
               Icon(
                 imageVector = Icons.Filled.BugReport,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = CoralRose,
               )
               Text(
                 text = "Diagnostics & Crash Logs",
@@ -1218,7 +841,7 @@ fun SettingsScreen(
             Icon(
               imageVector = Icons.Filled.Language,
               contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
+              tint = VioletIndigo,
             )
             Text(
               text = "Community & Official Links",
@@ -1262,10 +885,10 @@ fun SettingsScreen(
             shape = MaterialTheme.shapes.medium,
             modifier = Modifier.fillMaxWidth().testTag("link_whatsapp_group"),
           ) {
-            Icon(
-              imageVector = Icons.Filled.Forum,
-              contentDescription = null,
-              modifier = Modifier.size(18.dp),
+            Image(
+              painter = painterResource(id = R.drawable.ic_whatsapp),
+              contentDescription = "WhatsApp Group",
+              modifier = Modifier.size(20.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text("Main WhatsApp Group")
@@ -1367,11 +990,4 @@ private fun SettingToggleRow(
       modifier = if (toggleTestTag != null) Modifier.testTag(toggleTestTag) else Modifier,
     )
   }
-}
-
-private fun formatUpdateTimestamp(timestampMs: Long): String {
-  if (timestampMs <= 0L) return "Never"
-  return runCatching {
-    SimpleDateFormat("MMM d, yyyy • HH:mm", Locale.US).format(Date(timestampMs))
-  }.getOrDefault("Recently")
 }

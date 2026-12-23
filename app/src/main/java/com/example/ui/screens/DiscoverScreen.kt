@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,12 +19,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
@@ -64,8 +69,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,19 +93,24 @@ import com.example.ui.components.CinemaDiscoverLoadingView
 import com.example.ui.components.HeroSpotlightCard
 import com.example.ui.components.MoviePosterCard
 import com.example.ui.components.MoviePosterImage
+import com.example.ui.theme.AmberGold
+import com.example.ui.theme.CobaltBlue
+import com.example.ui.theme.CoralRose
+import com.example.ui.theme.MintEmerald
+import com.example.ui.theme.VioletIndigo
 import com.example.ui.viewmodel.DiscoverUiState
 import com.example.ui.viewmodel.MediaFilter
-import com.example.ui.viewmodel.UpdateUiState
+import com.example.util.UrlValidator
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiscoverScreen(
   uiState: DiscoverUiState,
-  updateState: UpdateUiState,
   savedLibraryMap: Map<String, SavedMovieEntry>,
   continueWatching: List<ContinueWatchingEntry>,
   unreadNotifications: Int,
   reducedMotion: Boolean = false,
+  listState: LazyListState = rememberLazyListState(),
   onRefresh: () -> Unit,
   onSelectMediaFilter: (MediaFilter) -> Unit,
   onSelectGenre: (String) -> Unit,
@@ -116,6 +130,7 @@ fun DiscoverScreen(
   modifier: Modifier = Modifier,
   onOpenSearch: () -> Unit = {},
 ) {
+  val context = LocalContext.current
   if (uiState.isLoading && uiState.allMovies.isEmpty()) {
     CinemaDiscoverLoadingView(modifier = modifier)
     return
@@ -195,125 +210,155 @@ fun DiscoverScreen(
       modifier = Modifier.fillMaxSize(),
     ) {
       LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize().testTag("discover_list"),
         contentPadding = PaddingValues(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
+        // Branded top search bar + utility actions (inspired by reference screenshot)
         item {
           Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
-              modifier = Modifier.weight(1f),
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              border = BorderStroke(1.2.dp, CobaltBlue.copy(alpha = 0.65f)),
+              modifier = Modifier.size(38.dp).testTag("discover_brand_logo"),
             ) {
-              Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = CircleShape,
-                modifier = Modifier.size(36.dp),
+              Image(
+                painter = painterResource(id = R.drawable.img_decan_launcher),
+                contentDescription = stringResource(R.string.app_name),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+              )
+            }
+
+            Surface(
+              onClick = onOpenSearch,
+              color = MaterialTheme.colorScheme.surfaceContainer,
+              shape = RoundedCornerShape(10.dp),
+              border = BorderStroke(1.dp, CobaltBlue.copy(alpha = 0.28f)),
+              modifier =
+                Modifier.weight(1f)
+                  .height(40.dp)
+                  .testTag("discover_search_button"),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
               ) {
-                Box(contentAlignment = Alignment.Center) {
-                  Icon(
-                    imageVector = Icons.Filled.LocalMovies,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                  )
-                }
-              }
-              Column {
-                Text(
-                  text = stringResource(R.string.app_name),
-                  style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                  color = MaterialTheme.colorScheme.onBackground,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
+                Icon(
+                  imageVector = Icons.Filled.Search,
+                  contentDescription = "Search catalog",
+                  tint = CobaltBlue,
+                  modifier = Modifier.size(16.dp),
                 )
-                val cacheStatusSuffix =
-                  remember(uiState.cacheTimestampMs, uiState.isBackgroundRefreshing) {
-                    when {
-                      uiState.isBackgroundRefreshing -> " • Refreshing…"
-                      uiState.cacheTimestampMs != null -> {
-                        val timeText =
-                          SimpleDateFormat("HH:mm", Locale.US).format(Date(uiState.cacheTimestampMs))
-                        " • Updated $timeText"
-                      }
-                      else -> ""
-                    }
-                  }
                 Text(
-                  text = "${uiState.allMovies.size} titles • Movies, Series & Anime$cacheStatusSuffix",
-                  style = MaterialTheme.typography.labelSmall,
+                  text = stringResource(R.string.search_placeholder),
+                  style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f),
+                )
+                Text(
+                  text = "Search",
+                  style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                  color = MintEmerald,
                 )
               }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              IconButton(
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Surface(
                 onClick = onOpenNotifications,
+                color = AmberGold.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(9.dp),
+                border = BorderStroke(0.8.dp, AmberGold.copy(alpha = 0.35f)),
                 modifier =
-                  Modifier.minimumInteractiveComponentSize().testTag("discover_notifications_button"),
+                  Modifier.size(36.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("discover_notifications_button"),
               ) {
-                BadgedBox(
-                  badge = {
-                    if (unreadNotifications > 0) {
-                      Badge(containerColor = MaterialTheme.colorScheme.secondary) {
-                        Text(unreadNotifications.coerceAtMost(9).toString())
+                Box(contentAlignment = Alignment.Center) {
+                  BadgedBox(
+                    badge = {
+                      if (unreadNotifications > 0) {
+                        Badge(containerColor = CoralRose, contentColor = Color.White) {
+                          Text(unreadNotifications.coerceAtMost(9).toString())
+                        }
                       }
                     }
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.Notifications,
+                      contentDescription = "Notifications",
+                      tint = AmberGold,
+                      modifier = Modifier.size(18.dp),
+                    )
                   }
-                ) {
+                }
+              }
+              Surface(
+                onClick = onOpenDownloads,
+                color = CobaltBlue.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(9.dp),
+                border = BorderStroke(0.8.dp, CobaltBlue.copy(alpha = 0.35f)),
+                modifier =
+                  Modifier.size(36.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("discover_downloads_button"),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
                   Icon(
-                    imageVector = Icons.Filled.Notifications,
-                    contentDescription = "Notifications",
-                    tint = MaterialTheme.colorScheme.onBackground,
+                    imageVector = Icons.Filled.Download,
+                    contentDescription = "Open Downloads",
+                    tint = CobaltBlue,
+                    modifier = Modifier.size(18.dp),
                   )
                 }
               }
-              IconButton(
-                onClick = onOpenDownloads,
-                modifier =
-                  Modifier.minimumInteractiveComponentSize().testTag("discover_downloads_button"),
-              ) {
-                Icon(
-                  imageVector = Icons.Filled.Download,
-                  contentDescription = "Open Downloads",
-                  tint = MaterialTheme.colorScheme.onBackground,
-                )
-              }
-              IconButton(
+              Surface(
                 onClick = onRefresh,
+                color = MintEmerald.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(9.dp),
+                border = BorderStroke(0.8.dp, MintEmerald.copy(alpha = 0.35f)),
                 modifier =
-                  Modifier.minimumInteractiveComponentSize().testTag("discover_refresh_button"),
+                  Modifier.size(36.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("discover_refresh_button"),
               ) {
-                Icon(
-                  imageVector = Icons.Filled.Refresh,
-                  contentDescription = "Refresh catalog",
-                  tint = MaterialTheme.colorScheme.primary,
-                )
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = "Refresh catalog",
+                    tint = MintEmerald,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
               }
-              IconButton(
+              Surface(
                 onClick = onOpenSettings,
+                color = VioletIndigo.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(9.dp),
+                border = BorderStroke(0.8.dp, VioletIndigo.copy(alpha = 0.35f)),
                 modifier =
-                  Modifier.minimumInteractiveComponentSize().testTag("discover_settings_button"),
+                  Modifier.size(36.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("discover_settings_button"),
               ) {
-                BadgedBox(
-                  badge = {
-                    if (updateState.hasUpdate) {
-                      Badge(containerColor = MaterialTheme.colorScheme.secondary)
-                    }
-                  }
-                ) {
+                Box(contentAlignment = Alignment.Center) {
                   Icon(
                     imageVector = Icons.Filled.Settings,
                     contentDescription = "Account and Settings",
-                    tint = MaterialTheme.colorScheme.onBackground,
+                    tint = VioletIndigo,
+                    modifier = Modifier.size(18.dp),
                   )
                 }
               }
@@ -321,35 +366,162 @@ fun DiscoverScreen(
           }
         }
 
+        // Sharp multi-color underlined navigation tabs
         item {
-          Surface(
-            onClick = onOpenSearch,
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            shape = MaterialTheme.shapes.large,
-            modifier =
-              Modifier.fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .height(44.dp)
-                .testTag("discover_search_button"),
+          LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            verticalAlignment = Alignment.CenterVertically,
           ) {
-            Row(
-              modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            items(MediaFilter.entries, key = { it.name }) { filter ->
+              val isSelected = uiState.selectedMediaFilter == filter
+              val displayLabel = if (filter == MediaFilter.ALL) "Trending" else filter.label
+              val filterAccent =
+                when (filter) {
+                  MediaFilter.ALL -> MintEmerald
+                  MediaFilter.MOVIES -> CobaltBlue
+                  MediaFilter.SERIES -> AmberGold
+                  MediaFilter.ANIME -> CoralRose
+                  MediaFilter.RANKINGS -> VioletIndigo
+                }
+              Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier =
+                  Modifier.clip(RoundedCornerShape(8.dp))
+                    .then(
+                      if (isSelected) Modifier.background(filterAccent.copy(alpha = 0.12f))
+                      else Modifier
+                    )
+                    .clickable { onSelectMediaFilter(filter) }
+                    .padding(vertical = 6.dp, horizontal = 8.dp)
+                    .testTag("media_filter_${filter.name}"),
+              ) {
+                Text(
+                  text = displayLabel,
+                  style =
+                    if (isSelected) {
+                      MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    } else {
+                      MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium)
+                    },
+                  color =
+                    if (isSelected) filterAccent
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Box(
+                  modifier =
+                    Modifier.width(26.dp)
+                      .height(3.dp)
+                      .clip(RoundedCornerShape(2.dp))
+                      .background(if (isSelected) filterAccent else Color.Transparent)
+                )
+              }
+            }
+          }
+        }
+
+        // Festive Merry Christmas & Happy New Year Banner Card
+        if (!isGridMode && !isRankingsMode) {
+          item {
+            Card(
+              shape = MaterialTheme.shapes.large,
+              border = BorderStroke(1.dp, Color(0xFFD97706).copy(alpha = 0.55f)),
+              modifier =
+                Modifier.fillMaxWidth()
+                  .padding(horizontal = 16.dp)
+                  .testTag("discover_festive_banner"),
             ) {
-              Icon(
-                imageVector = Icons.Filled.Search,
-                contentDescription = "Search catalog",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-              )
-              Text(
-                text = stringResource(R.string.search_placeholder),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
+              Box(modifier = Modifier.fillMaxWidth().height(104.dp)) {
+                Image(
+                  painter = painterResource(id = R.drawable.img_xmas_festive_banner),
+                  contentDescription = "Merry Christmas and Happy New Year banner",
+                  contentScale = ContentScale.Crop,
+                  modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                  modifier =
+                    Modifier.fillMaxSize()
+                      .background(
+                        Brush.horizontalGradient(
+                          colors =
+                            listOf(
+                              Color(0xE6080D16),
+                              Color(0xB3080D16),
+                              Color(0x55080D16),
+                            )
+                        )
+                      )
+                )
+                Row(
+                  modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                  ) {
+                    Text(
+                      text = "Merry Christmas & Happy New Year",
+                      style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                      color = Color(0xFFFDE68A),
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    val cacheStatusSuffix =
+                      remember(uiState.cacheTimestampMs, uiState.isBackgroundRefreshing) {
+                        when {
+                          uiState.isBackgroundRefreshing -> " • Refreshing…"
+                          uiState.cacheTimestampMs != null -> {
+                            val timeText =
+                              SimpleDateFormat("HH:mm", Locale.US).format(Date(uiState.cacheTimestampMs))
+                            " • Updated $timeText"
+                          }
+                          else -> ""
+                        }
+                      }
+                    Text(
+                      text = "${uiState.allMovies.size} festive & trending titles$cacheStatusSuffix",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = Color(0xFFE5E7EB),
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+
+                  Surface(
+                    onClick = {
+                      UrlValidator.openExternalUrl(
+                        context,
+                        "https://chat.whatsapp.com/GEIVBf7Mx21EBqZn2FOaHF",
+                      )
+                    },
+                    color = Color(0xFF16A34A).copy(alpha = 0.24f),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, Color(0xFF25D366).copy(alpha = 0.7f)),
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("discover_whatsapp_chip"),
+                  ) {
+                    Row(
+                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                      Icon(
+                        painter = painterResource(id = R.drawable.ic_whatsapp),
+                        contentDescription = "Join WhatsApp Group",
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(18.dp),
+                      )
+                      Text(
+                        text = "Group",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color(0xFF86EFAC),
+                      )
+                    }
+                  }
+                }
+              }
             }
           }
         }
@@ -453,39 +625,9 @@ fun DiscoverScreen(
           }
         }
 
-        // Category, Media Filter & Sort Hub
+        // Sub-category Genre & Sort Hub
         item {
           Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            LazyRow(
-              contentPadding = PaddingValues(horizontal = 20.dp),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              items(MediaFilter.entries, key = { it.name }) { filter ->
-                FilterChip(
-                  selected = uiState.selectedMediaFilter == filter,
-                  onClick = { onSelectMediaFilter(filter) },
-                  leadingIcon =
-                    if (filter == MediaFilter.RANKINGS) {
-                      {
-                        Icon(
-                          imageVector = Icons.Filled.TrendingUp,
-                          contentDescription = null,
-                          modifier = Modifier.size(16.dp),
-                        )
-                      }
-                    } else null,
-                  label = { Text(filter.label, style = MaterialTheme.typography.labelLarge) },
-                  colors =
-                    FilterChipDefaults.filterChipColors(
-                      selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                      selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                      containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                      labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ),
-                  modifier = Modifier.testTag("media_filter_${filter.name}"),
-                )
-              }
-            }
 
             if (isAnimeMode) {
               LazyRow(

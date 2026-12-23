@@ -14,8 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -66,6 +66,7 @@ fun EpisodeNumberGrid(
   modifier: Modifier = Modifier,
   actionLabel: String? = null,
   onActionClick: (() -> Unit)? = null,
+  showSeasonChips: Boolean = true,
 ) {
   if (seasons.isEmpty()) return
   val activeSeasonObj = seasons.firstOrNull { it.season == selectedSeason } ?: seasons.first()
@@ -86,102 +87,135 @@ fun EpisodeNumberGrid(
 
   val visibleRange = ranges.getOrElse(selectedRangeIndex) { 1..totalEpisodes }
 
-  Card(
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    shape = MaterialTheme.shapes.large,
+  Column(
     modifier = modifier.fillMaxWidth().testTag("episode_number_grid"),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    Column(
-      modifier = Modifier.padding(14.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text(
-          text = "Episodes • S$activeSeason ($totalEpisodes)",
-          style = MaterialTheme.typography.titleMedium,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-        if (!actionLabel.isNullOrBlank() && onActionClick != null) {
-          TextButton(onClick = onActionClick) { Text(actionLabel) }
+      Text(
+        text = "Episodes • S$activeSeason ($totalEpisodes)",
+        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+        color = MaterialTheme.colorScheme.onBackground,
+      )
+      if (!actionLabel.isNullOrBlank() && onActionClick != null) {
+        TextButton(onClick = onActionClick) {
+          Text(
+            text = actionLabel,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+          )
         }
       }
+    }
 
-      if (seasons.size > 1) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          items(seasons, key = { it.season }) { seasonObj ->
-            FilterChip(
-              selected = seasonObj.season == activeSeason,
-              onClick = { onSelectSeason(seasonObj.season) },
-              label = { Text("S${seasonObj.season}") },
-              colors =
-                FilterChipDefaults.filterChipColors(
-                  selectedContainerColor = MaterialTheme.colorScheme.primary,
-                  selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-              modifier = Modifier.testTag("season_chip_${seasonObj.season}"),
-            )
-          }
-        }
-      }
-
-      if (ranges.size > 1) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          items(ranges.indices.toList(), key = { it }) { idx ->
-            val r = ranges[idx]
-            FilterChip(
-              selected = idx == selectedRangeIndex,
-              onClick = { selectedRangeIndex = idx },
-              label = { Text("${r.first}–${r.last}") },
-              colors =
-                FilterChipDefaults.filterChipColors(
-                  selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                  selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                ),
-              modifier = Modifier.testTag("episode_range_${r.first}_${r.last}"),
-            )
-          }
-        }
-      }
-
-      FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        for (ep in visibleRange) {
-          val isSelected = ep == selectedEpisode
-          Surface(
-            color =
-              if (isSelected) MaterialTheme.colorScheme.primary
-              else MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = MaterialTheme.shapes.medium,
-            border =
-              if (isSelected) null
-              else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-            modifier =
-              Modifier.widthIn(min = 52.dp)
-                .heightIn(min = 48.dp)
-                .minimumInteractiveComponentSize()
-                .clip(MaterialTheme.shapes.medium)
-                .clickable { onSelectEpisode(activeSeason, ep) }
-                .testTag("episode_btn_$ep"),
-          ) {
-            Box(
-              contentAlignment = Alignment.Center,
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
+    if (showSeasonChips && seasons.size > 1) {
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(seasons, key = { it.season }) { seasonObj ->
+          val isSelected = seasonObj.season == activeSeason
+          FilterChip(
+            selected = isSelected,
+            onClick = { onSelectSeason(seasonObj.season) },
+            label = {
               Text(
-                text = ep.toString(),
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color =
-                  if (isSelected) MaterialTheme.colorScheme.onPrimary
-                  else MaterialTheme.colorScheme.onSurface,
+                text = "S${seasonObj.season}",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
               )
-            }
+            },
+            shape = RoundedCornerShape(8.dp),
+            border =
+              FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = isSelected,
+                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                selectedBorderColor = MaterialTheme.colorScheme.primary,
+              ),
+            colors =
+              FilterChipDefaults.filterChipColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                labelColor = MaterialTheme.colorScheme.onSurface,
+                selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                selectedLabelColor = MaterialTheme.colorScheme.primary,
+              ),
+            modifier = Modifier.testTag("season_chip_${seasonObj.season}"),
+          )
+        }
+      }
+    }
+
+    if (ranges.size > 1) {
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(ranges.indices.toList(), key = { it }) { idx ->
+          val r = ranges[idx]
+          val isSelected = idx == selectedRangeIndex
+          FilterChip(
+            selected = isSelected,
+            onClick = { selectedRangeIndex = idx },
+            label = {
+              Text(
+                text = "${r.first}–${r.last}",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+              )
+            },
+            shape = RoundedCornerShape(8.dp),
+            border =
+              FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = isSelected,
+                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                selectedBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+              ),
+            colors =
+              FilterChipDefaults.filterChipColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                selectedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+              ),
+            modifier = Modifier.testTag("episode_range_${r.first}_${r.last}"),
+          )
+        }
+      }
+    }
+
+    FlowRow(
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      for (ep in visibleRange) {
+        val isSelected = ep == selectedEpisode
+        val tileShape = RoundedCornerShape(8.dp)
+        Surface(
+          color =
+            if (isSelected) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.surfaceContainerHigh,
+          shape = tileShape,
+          border =
+            if (isSelected) null
+            else BorderStroke(1.dp, Color(0xFF282D38)),
+          modifier =
+            Modifier.widthIn(min = 52.dp)
+              .heightIn(min = 48.dp)
+              .minimumInteractiveComponentSize()
+              .clip(tileShape)
+              .clickable { onSelectEpisode(activeSeason, ep) }
+              .testTag("episode_btn_$ep"),
+        ) {
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+          ) {
+            Text(
+              text = ep.toString(),
+              style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+              color =
+                if (isSelected) MaterialTheme.colorScheme.onPrimary
+                else MaterialTheme.colorScheme.onSurface,
+            )
           }
         }
       }

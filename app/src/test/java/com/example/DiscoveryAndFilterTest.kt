@@ -15,7 +15,6 @@ import com.example.ui.screens.DiscoverScreen
 import com.example.ui.theme.DecanMovieTheme
 import com.example.ui.viewmodel.DiscoverUiState
 import com.example.ui.viewmodel.MediaFilter
-import com.example.ui.viewmodel.UpdateUiState
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -200,7 +199,6 @@ class DiscoveryAndFilterTest {
       DecanMovieTheme {
         DiscoverScreen(
           uiState = DiscoverUiState(isLoading = true, allMovies = emptyList()),
-          updateState = UpdateUiState(),
           savedLibraryMap = emptyMap(),
           continueWatching = emptyList(),
           unreadNotifications = 0,
@@ -293,7 +291,6 @@ class DiscoveryAndFilterTest {
               selectedCategorySort = CategorySortMode.FEATURED,
               availableGenres = listOf("All", "Action", "Adventure", "Anime", "Supernatural"),
             ),
-          updateState = UpdateUiState(),
           savedLibraryMap = emptyMap(),
           continueWatching = emptyList(),
           unreadNotifications = 0,
@@ -574,7 +571,6 @@ class DiscoveryAndFilterTest {
               selectedAnimeGenre = "All",
               selectedAnimeSort = AnimeSortMode.TOP_RANKED,
             ),
-          updateState = UpdateUiState(),
           savedLibraryMap = emptyMap(),
           continueWatching = emptyList(),
           unreadNotifications = 0,
@@ -600,5 +596,60 @@ class DiscoveryAndFilterTest {
     composeTestRule.onNodeWithTag("movie_card_mbox_live").assertDoesNotExist()
     composeTestRule.onNodeWithTag("anime_sort_NEWEST").performClick()
     assertEquals(AnimeSortMode.NEWEST, selectedAnimeSort)
+  }
+
+  @Test
+  fun discoverScreen_showsMerryChristmasFestiveBannerOnHome() {
+    val homeMovie =
+      Movie(
+        id = "h1",
+        trackId = 100L,
+        title = "Home Alone",
+        director = "Chris Columbus",
+        genre = "Comedy, Family",
+        releaseYear = "1990",
+        releaseDateLabel = "1990-11-16",
+        posterUrl = "",
+        backdropUrl = "",
+        previewUrl = null,
+        synopsis = "Holiday classic.",
+        runtimeMinutes = 103,
+        contentRating = "PG",
+        mediaType = "Movie",
+        imdbRating = "7.7",
+      )
+    composeTestRule.setContent {
+      DecanMovieTheme {
+        DiscoverScreen(
+          uiState =
+            DiscoverUiState(
+              isLoading = false,
+              allMovies = listOf(homeMovie),
+              spotlight = listOf(homeMovie),
+              selectedMediaFilter = MediaFilter.ALL,
+              selectedGenre = "All",
+            ),
+          savedLibraryMap = emptyMap(),
+          continueWatching = emptyList(),
+          unreadNotifications = 0,
+          onRefresh = {},
+          onSelectMediaFilter = {},
+          onSelectGenre = {},
+          onOpenMovie = {},
+          onPlayMovie = {},
+          onResumeWatching = {},
+          onRemoveContinueWatching = {},
+          onToggleWatchlist = {},
+          onLoadMore = {},
+          onOpenDownloads = {},
+          onOpenNotifications = {},
+          onOpenSettings = {},
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("discover_festive_banner").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Merry Christmas & Happy New Year").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("discover_whatsapp_chip").assertIsDisplayed()
   }
 }

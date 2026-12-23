@@ -8,14 +8,18 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.download.DownloadTaskInfo
-import com.example.data.remote.GitHubUpdateRepository
+import com.example.data.download.OfflineSeriesHierarchy
 import com.example.data.settings.DownloadStorageLocation
 import com.example.data.settings.PlaybackProgressStore
 import com.example.ui.components.PlayerControlsOverlay
 import com.example.ui.components.PlayerOverlayState
+import com.example.ui.navigation.OfflineLibraryNavState
+import com.example.ui.navigation.OfflineLibraryTab
+import com.example.ui.navigation.SavedScrollPosition
 import com.example.ui.pip.PipSupport
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.theme.DecanMovieTheme
@@ -29,6 +33,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+
+import com.example.data.model.Movie
+import com.example.data.settings.ContinueWatchingEntry
+import com.example.ui.screens.LibraryScreen
+import com.example.ui.viewmodel.LibraryFilter
+import com.example.ui.viewmodel.LibraryUiState
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -159,6 +169,24 @@ class DownloadsAndPipTest {
           qualityLabel = "1080P",
         ),
       )
+    val forYou =
+      listOf(
+        Movie(
+          id = "fy_1",
+          trackId = 500L,
+          title = "Lioness",
+          director = "Taylor Sheridan",
+          genre = "Action",
+          releaseYear = "2024",
+          releaseDateLabel = "2024",
+          posterUrl = "",
+          backdropUrl = "",
+          previewUrl = null,
+          synopsis = "Action thriller.",
+          runtimeMinutes = 50,
+          contentRating = "TV-MA",
+        )
+      )
 
     composeTestRule.setContent {
       DecanMovieTheme {
@@ -166,6 +194,7 @@ class DownloadsAndPipTest {
           storageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
           progressStore = store,
           previewTasks = sampleTasks,
+          forYouMovies = forYou,
           onRemoveDownloads = { ids ->
             deletedIds.addAll(ids)
             ids.size
@@ -177,8 +206,9 @@ class DownloadsAndPipTest {
     }
     composeTestRule.waitForIdle()
 
-    // Decan brand logo and 23% watch summary displayed in folders view
+    // Decan brand logo, Downloads header, and 23% watch summary displayed in folders view
     composeTestRule.onNodeWithTag("downloads_brand_logo").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Downloads").assertIsDisplayed()
     composeTestRule.onNodeWithText("Continue Watching • S01E01 • 23% watched").assertIsDisplayed()
 
     // Enter multi-select mode right from Folders view
@@ -195,6 +225,61 @@ class DownloadsAndPipTest {
     composeTestRule.waitForIdle()
 
     assertEquals(listOf(11L), deletedIds)
+  }
+
+  @Test
+  fun libraryScreen_displaysMeHubMenuRowsAndWatchHistoryStrip() {
+    var selectedFilterResult: LibraryFilter? = null
+    var notificationsOpened = false
+    val cw =
+      listOf(
+        ContinueWatchingEntry(
+          movieId = "m10",
+          title = "Reacher",
+          posterUrl = "",
+          mediaType = "Series",
+          season = 1,
+          episode = 2,
+          positionMs = 40_000L,
+          durationMs = 100_000L,
+          updatedAt = 1000L,
+        )
+      )
+    composeTestRule.setContent {
+      DecanMovieTheme {
+        LibraryScreen(
+          libraryState = LibraryUiState.Success(emptyList()),
+          userProfile = null,
+          userDisplayName = "Decan Fan",
+          userEmail = "fan@decan.app",
+          userPhotoUrl = null,
+          isGuestMode = false,
+          selectedFilter = LibraryFilter.ALL,
+          onSelectFilter = { selectedFilterResult = it },
+          onOpenMovie = {},
+          onToggleFavorite = {},
+          onRemoveEntry = {},
+          onExploreMovies = {},
+          onSignOut = {},
+          continueWatching = cw,
+          unreadNotifications = 2,
+          onOpenNotifications = { notificationsOpened = true },
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("me_hub_menu_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("me_menu_my_list").assertIsDisplayed().performClick()
+    assertEquals(LibraryFilter.WATCHLIST, selectedFilterResult)
+
+    composeTestRule.onNodeWithTag("me_menu_my_likes").assertIsDisplayed().performClick()
+    assertEquals(LibraryFilter.FAVORITES, selectedFilterResult)
+
+    composeTestRule.onNodeWithTag("me_menu_watch_history").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("me_watch_history_strip").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("me_menu_messages").performScrollTo().assertIsDisplayed().performClick()
+    assertTrue(notificationsOpened)
+    composeTestRule.onNodeWithTag("me_menu_community").performScrollTo().assertIsDisplayed()
   }
 
   @Test
@@ -265,29 +350,88 @@ class DownloadsAndPipTest {
   }
 
   @Test
-  fun gitHubAtomParser_supportsReleaseApkAssetSelection() {
-    val atomXml =
-      """
-      <?xml version="1.0" encoding="UTF-8"?>
-      <feed xmlns="http://www.w3.org/2005/Atom">
-        <entry>
-          <title>Decan Movie v3.0.0</title>
-          <updated>2026-11-24T10:00:00Z</updated>
-          <link rel="alternate" type="text/html" href="https://github.com/lennymuriuki/decan-movir/releases/tag/v3.0.0"/>
-          <content type="html">Release APK update</content>
-        </entry>
-      </feed>
-      """.trimIndent()
-    val repo = GitHubUpdateRepository()
-    val parsed = repo.parseAtomXml(atomXml, "lennymuriuki/decan-movir", "1.0.27")
-    assertEquals(1, parsed.size)
-    val selectedRelease =
-      GitHubUpdateRepository.selectCompatibleApkAsset(
-        assets = parsed.first().assets,
-        supportedAbis = listOf("arm64-v8a"),
-        isDebugBuild = false,
+  fun offlineSeriesHierarchy_buildsSeasonsEpisodesAndNextPreviousNavigation() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val store = PlaybackProgressStore(context)
+    store.saveProgress(
+      movieId = "mbox_200",
+      title = "Locke & Key",
+      posterUrl = "",
+      mediaType = "Series",
+      season = 2,
+      episode = 1,
+      positionMs = 95_000L,
+      durationMs = 100_000L,
+      localUri = "file:///tmp/Locke_S02E01.mp4",
+    )
+
+    fun epTask(id: Long, se: Int, ep: Int) =
+      DownloadTaskInfo(
+        id = id,
+        title = "Locke & Key • S${se}E${ep} (1080P)",
+        description = "Decan Movie",
+        status = DownloadManager.STATUS_SUCCESSFUL,
+        statusLabel = "Completed",
+        reasonHint = null,
+        bytesDownloaded = 250_000_000L,
+        totalBytes = 250_000_000L,
+        progressFraction = 1f,
+        localUri = "file:///tmp/Locke_S0${se}E0${ep}.mp4",
+        mimeType = "video/mp4",
+        folderName = "Locke_and_Key",
+        isSeriesFolder = true,
+        seasonNumber = se,
+        episodeNumber = ep,
+        movieId = "mbox_200",
+        mediaType = "Series",
+        qualityLabel = "1080P",
       )
-    assertNotNull(selectedRelease)
-    assertEquals("decan-movie-v3.0.0-release.apk", selectedRelease!!.name)
+
+    val tasks = listOf(epTask(1L, 1, 1), epTask(2L, 1, 2), epTask(3L, 2, 1), epTask(4L, 2, 4))
+    val seriesList = OfflineSeriesHierarchy.buildSeriesHierarchy(tasks)
+    assertEquals(1, seriesList.size)
+    val locke = seriesList.first()
+    assertEquals(2, locke.seasons.size)
+    assertEquals(1, locke.seasons[0].seasonNumber)
+    assertEquals(2, locke.seasons[1].seasonNumber)
+    assertEquals(listOf(1, 4), locke.seasons[1].episodes.map { it.episodeNumber })
+
+    val crossSeasonNext = OfflineSeriesHierarchy.findNextEpisode(locke, currentSeason = 1, currentEpisode = 2)
+    assertNotNull(crossSeasonNext)
+    assertEquals(2, crossSeasonNext!!.seasonNumber)
+    assertEquals(1, crossSeasonNext.episodeNumber)
+
+    val prevFromS2E4 = OfflineSeriesHierarchy.findPreviousEpisode(locke, currentSeason = 2, currentEpisode = 4)
+    assertNotNull(prevFromS2E4)
+    assertEquals(2, prevFromS2E4!!.seasonNumber)
+    assertEquals(1, prevFromS2E4.episodeNumber)
+
+    // S02E01 is finished, so Continue Watching recommends S02E04
+    val continueEp = OfflineSeriesHierarchy.findContinueWatchingEpisode(locke, store.downloadProgressMap.value)
+    assertNotNull(continueEp)
+    assertEquals(2, continueEp!!.seasonNumber)
+    assertEquals(4, continueEp.episodeNumber)
+  }
+
+  @Test
+  fun offlineLibraryNavState_preservesSeriesSeasonEpisodeAndScrollPosition() {
+    val navState = OfflineLibraryNavState(initialTab = OfflineLibraryTab.TV_SERIES)
+    navState.openSeries("series_Locke_and_Key", initialSeason = 1)
+    navState.selectSeasonForSeries("series_Locke_and_Key", 2)
+    navState.markPlayingEpisode("Locke_and_Key_s2_e4_4", "file:///tmp/Locke_S02E04.mp4")
+    navState.offlineSearchQuery = "Locke"
+    val scrollKey = navState.currentScrollKey()
+    assertEquals("series_series_Locke_and_Key_s2", scrollKey)
+    navState.saveScroll(scrollKey, index = 3, offset = 140)
+
+    assertEquals(OfflineLibraryTab.TV_SERIES, navState.selectedTab)
+    assertEquals("series_Locke_and_Key", navState.openSeriesKey)
+    assertEquals(2, navState.seasonForSeries("series_Locke_and_Key"))
+    assertEquals("file:///tmp/Locke_S02E04.mp4", navState.selectedEpisodeUri)
+    assertEquals("Locke", navState.offlineSearchQuery)
+    assertEquals(SavedScrollPosition(3, 140), navState.getScroll(scrollKey))
+
+    assertTrue(navState.navigateBackOneLevel())
+    assertNull(navState.openSeriesKey)
   }
 }

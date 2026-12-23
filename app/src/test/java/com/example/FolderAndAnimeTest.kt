@@ -9,14 +9,15 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToNode
 import com.example.data.download.DownloadTaskInfo
 import com.example.data.download.StreamDownloadManager
-import com.example.data.remote.GitHubUpdateRepository
+import com.example.data.local.LocalPhoneVideoRepository
+import com.example.data.local.PhoneVideoItem
+import com.example.data.local.PhoneVideoSortMode
 import com.example.data.remote.JikanTvMazeService
 import com.example.data.settings.AppSettings
 import com.example.data.settings.DownloadStorageLocation
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.DecanMovieTheme
-import com.example.ui.viewmodel.UpdateUiState
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -239,25 +240,58 @@ class FolderAndAnimeTest {
   }
 
   @Test
-  fun gitHubAtomParser_parsesReleaseFeedWithoutApi() {
-    val atomXml =
-      """
-      <?xml version="1.0" encoding="UTF-8"?>
-      <feed xmlns="http://www.w3.org/2005/Atom">
-        <entry>
-          <title>Decan Movie v2.5.0</title>
-          <updated>2026-11-20T10:00:00Z</updated>
-          <link rel="alternate" type="text/html" href="https://github.com/lennymuriuki4/decan-movir/releases/tag/v2.5.0"/>
-          <content type="html">&lt;p&gt;Structured folder downloads and offline CC.&lt;/p&gt;</content>
-        </entry>
-      </feed>
-      """.trimIndent()
-    val repo = GitHubUpdateRepository()
-    val parsed = repo.parseAtomXml(atomXml, "lennymuriuki4/decan-movir", "1.0.0")
-    assertEquals(1, parsed.size)
-    assertEquals("v2.5.0", parsed.first().tagName)
-    assertTrue(parsed.first().isNewerThanCurrent)
-    assertTrue(parsed.first().assets.first().downloadUrl.endsWith("decan-movie-v2.5.0-debug.apk"))
+  fun phoneVideoRepository_groupsFiltersSortsAndFormatsMetadata() {
+    val videos =
+      listOf(
+        PhoneVideoItem(
+          id = "v1",
+          contentUri = "content://media/external/video/media/1",
+          displayName = "alpha_clip.mp4",
+          title = "Alpha Clip",
+          folderId = "cam",
+          folderName = "Camera",
+          storageLabel = "Internal",
+          durationMs = 95_000L,
+          sizeBytes = 50_000_000L,
+          width = 1920,
+          height = 1080,
+          dateModifiedSec = 100L,
+        ),
+        PhoneVideoItem(
+          id = "v2",
+          contentUri = "content://media/external/video/media/2",
+          displayName = "beta_movie.mkv",
+          title = "Beta Movie",
+          folderId = "dl",
+          folderName = "Downloads",
+          storageLabel = "SD Card",
+          durationMs = 3_725_000L,
+          sizeBytes = 2_147_483_648L,
+          width = 3840,
+          height = 2160,
+          dateModifiedSec = 300L,
+        ),
+      )
+
+    assertEquals("1080P", videos[0].resolutionLabel)
+    assertEquals("4K", videos[1].resolutionLabel)
+    assertEquals("01:35", LocalPhoneVideoRepository.formatDurationMs(videos[0].durationMs))
+    assertEquals("1:02:05", LocalPhoneVideoRepository.formatDurationMs(videos[1].durationMs))
+    assertEquals("2.00GB", LocalPhoneVideoRepository.formatFileSize(videos[1].sizeBytes))
+
+    val folders = LocalPhoneVideoRepository.groupVideosByFolder(videos)
+    assertEquals(2, folders.size)
+
+    val byName = LocalPhoneVideoRepository.filterAndSortVideos(videos, "", PhoneVideoSortMode.NAME_ASC)
+    assertEquals(listOf("v1", "v2"), byName.map { it.id })
+
+    val filteredByFolder =
+      LocalPhoneVideoRepository.filterAndSortVideos(videos, "sd", PhoneVideoSortMode.DATE_DESC)
+    assertTrue(filteredByFolder.isEmpty())
+
+    val filteredByName =
+      LocalPhoneVideoRepository.filterAndSortVideos(videos, "beta", PhoneVideoSortMode.SIZE_DESC)
+    assertEquals(listOf("v2"), filteredByName.map { it.id })
   }
 
   @Test
@@ -266,7 +300,6 @@ class FolderAndAnimeTest {
       DecanMovieTheme {
         SettingsScreen(
           appSettings = AppSettings(storageLocation = DownloadStorageLocation.GALLERY_MOVIES),
-          updateState = UpdateUiState(),
           isFirebaseConfigured = true,
           isSignedIn = false,
           userDisplayName = "Guest Cinema",
@@ -283,10 +316,8 @@ class FolderAndAnimeTest {
           onSetIncludeSubtitlesInBatch = {},
           onSetStorageLocation = {},
           onSetEnableDownloadNotifications = {},
-          onSetEnableReleaseNotifications = {},
           onSetEnableTrendingNotifications = {},
           onSendTestNotification = {},
-          onCheckUpdates = {},
           onNotify = {},
         )
       }
@@ -313,9 +344,14 @@ class FolderAndAnimeTest {
       }
     }
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithText("Downloads Hub").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Downloaded").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("download_filter_TV_SERIES").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("download_filter_MOVIES").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("download_filter_PHONE_VIDEOS").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("download_filter_ALL_FILES").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("downloads_list")
+      .performScrollToNode(hasTestTag("storage_loc_PUBLIC_DOWNLOADS"))
     composeTestRule.onNodeWithTag("storage_loc_PUBLIC_DOWNLOADS").assertIsDisplayed()
     composeTestRule.onNodeWithTag("storage_loc_GALLERY_MOVIES").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("download_filter_FOLDERS").assertIsDisplayed()
   }
 }
