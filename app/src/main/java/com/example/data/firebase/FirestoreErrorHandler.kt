@@ -44,10 +44,15 @@ fun handleFirestoreError(
     }
 
   val jsonString = errorInfoJson.toString()
-  Log.e("FirestoreError", "Firestore Error: $jsonString")
+  val logLevel = if (errorCode == "UNAVAILABLE" || errorCode == "DEADLINE_EXCEEDED") "WARN" else "ERROR"
+  if (logLevel == "WARN") {
+    Log.w("FirestoreError", "Firestore Warning: $jsonString")
+  } else {
+    Log.e("FirestoreError", "Firestore Error: $jsonString")
+  }
   AppCrashLogStore.record(
     tag = "FirestoreError",
-    level = "ERROR",
+    level = logLevel,
     message = "$errorCode on ${operationType.value} (${redactedPath ?: "unknown"})",
   )
   return jsonString

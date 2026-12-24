@@ -35,6 +35,7 @@ class MovieBoxEngine(
   @Volatile private var bearerToken: String? = null
   @Volatile private var webBearerToken: String? = null
   @Volatile private var nativeBlockedUntilMs: Long = 0L
+  @Volatile private var detailRecBlockedUntilMs: Long = 0L
   @Volatile private var searchWebCooldownUntilMs: Long = 0L
 
   private fun isHostBlocked(domain: String): Boolean {
@@ -72,6 +73,7 @@ class MovieBoxEngine(
         val urls =
           listOf(
             "$API_BASE/home?host=moviebox.ph" to "https://moviebox.ph/",
+            "https://api6.aoneroom.com/wefeed-h5api-bff/home?host=moviebox.ph" to "https://moviebox.ph/",
             "https://123moviesfree.club/wefeed-h5api-bff/subject/trending?page=1&perPage=1" to "https://123moviesfree.club/",
           )
         for ((url, ref) in urls) {
@@ -194,7 +196,12 @@ class MovieBoxEngine(
       return apiRequest(method, pathOrUrl, bodyJson, useToken, retryAuth = false)
     }
     if (statusCode != 200) {
-      markNativeBlocked(statusCode)
+      val isDetailRec404 = statusCode == 404 && pathOrUrl.contains("detail-rec", ignoreCase = true)
+      if (isDetailRec404) {
+        detailRecBlockedUntilMs = System.currentTimeMillis() + DETAIL_REC_BACKOFF_MS
+      } else {
+        markNativeBlocked(statusCode)
+      }
       logApiFailure(pathOrUrl.substringBefore("?"), statusCode)
       throw IllegalStateException("Catalog service unavailable")
     }
@@ -311,6 +318,8 @@ class MovieBoxEngine(
     // Verified live web fallback for rankings when native mobile API is geo-blocked (HTTP 403)
     return withContext(Dispatchers.IO) {
       for (domain in WORKING_WEB_DOMAINS) {
+        if (isHostBlocked(domain)) continue
+        val refOrigin = refererOriginForDomain(domain)
         val parsed =
           runCatching {
             val url = "$domain/wefeed-h5api-bff/subject/trending?page=$page&perPage=$perPage"
@@ -319,19 +328,25 @@ class MovieBoxEngine(
                 .url(url)
                 .get()
                 .addHeader("User-Agent", MovieBoxCrypto.WEB_USER_AGENT)
-                .addHeader("Referer", "$domain/")
+                .addHeader("Referer", "$refOrigin/")
                 .addHeader("Accept", "application/json")
                 .build()
             client.newCall(req).execute().use { resp ->
               captureWebTokenFromHeader(resp.header("x-user"))
               if (!resp.isSuccessful) {
+                if (resp.code == 403 || resp.code == 404) {
+                  markHostBlocked(domain)
+                }
                 logApiFailure("web/trending", resp.code, domain)
                 return@use emptyList()
               }
               val root = safeParseJsonObject(resp.body?.string().orEmpty()) ?: return@use emptyList()
               parseTrendingSubjectsJson(root, page = page, perPage = perPage)
             }
-          }.getOrDefault(emptyList())
+          }.getOrElse { err ->
+            if (err is java.net.UnknownHostException) markHostBlocked(domain)
+            emptyList()
+          }
         if (parsed.isNotEmpty()) return@withContext parsed
       }
       emptyList()
@@ -387,8 +402,11 @@ class MovieBoxEngine(
           put("page", page)
           put("perPage", perPage)
         }
-      val hosts = listOf(API_BASE) + WORKING_WEB_DOMAINS.map { "$it/wefeed-h5api-bff" }
-      for (base in hosts.distinct()) {
+      val hosts = (listOf(API_BASE) + WORKING_WEB_DOMAINS.map { "$it/wefeed-h5api-bff" }).distinct()
+      for (base in hosts) {
+        val hostDomain = base.substringBefore("/wefeed-")
+        if (isHostBlocked(hostDomain)) continue
+        val refOrigin = refererOriginForDomain(hostDomain)
         val parsed =
           runCatching {
             val req =
@@ -396,18 +414,26 @@ class MovieBoxEngine(
                 .url("$base/subject/filter")
                 .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .addHeader("User-Agent", MovieBoxCrypto.WEB_USER_AGENT)
-                .addHeader("Referer", if (base.startsWith(API_BASE)) "https://moviebox.ph/" else "${base.removeSuffix("/wefeed-h5api-bff")}/")
+                .addHeader("Referer", "$refOrigin/")
+                .addHeader("Origin", refOrigin)
                 .addHeader("Accept", "application/json")
                 .build()
             client.newCall(req).execute().use { resp ->
+              captureWebTokenFromHeader(resp.header("x-user"))
               if (!resp.isSuccessful) {
+                if (resp.code == 403 || resp.code == 404) {
+                  markHostBlocked(hostDomain)
+                }
                 logApiFailure("web/filter", resp.code, base)
                 return@use emptyList()
               }
               val root = safeParseJsonObject(resp.body?.string().orEmpty()) ?: return@use emptyList()
               parseFilteredFeedJson(root, defaultIsSeries = (tabId == 5), overrideMediaType = overrideMediaType)
             }
-          }.getOrDefault(emptyList())
+          }.getOrElse { err ->
+            if (err is java.net.UnknownHostException) markHostBlocked(hostDomain)
+            emptyList()
+          }
         if (parsed.isNotEmpty()) return@withContext parsed
       }
       emptyList()
@@ -497,7 +523,7 @@ class MovieBoxEngine(
   }
 
   suspend fun getRecommendations(subjectId: String, page: Int = 1, perPage: Int = 12): List<Movie> {
-    if (!isNativeTemporarilyBlocked()) {
+    if (!isNativeTemporarilyBlocked() && System.currentTimeMillis() >= detailRecBlockedUntilMs) {
       val nativeRecs =
         runCatching {
           val path =
@@ -703,7 +729,7 @@ class MovieBoxEngine(
         bootstrapWebToken(force = true)
         return@withContext searchWeb(query, page, perPage, retryAuth = false)
       }
-      if (badRequestCount >= 2 && !retryAuth) {
+      if (badRequestCount >= 2 && (!retryAuth || !needsTokenRetry)) {
         searchWebCooldownUntilMs = System.currentTimeMillis() + SEARCH_BAD_REQ_COOLDOWN_MS
       }
       emptyList()
@@ -757,13 +783,13 @@ class MovieBoxEngine(
           put("perPage", 12)
         }
       val endpoints =
-        listOf(
-          "$API_BASE/subject/search-suggest" to "https://moviebox.ph",
-          "https://123moviesfree.club/wefeed-h5api-bff/subject/search-suggest" to "https://123moviesfree.club",
-          "https://netnaija.film/wefeed-h5api-bff/subject/search-suggest" to "https://netnaija.film",
-        )
+        WORKING_WEB_DOMAINS.map { domain ->
+          "$domain/wefeed-h5api-bff/subject/search-suggest" to refererOriginForDomain(domain)
+        }
       var needsTokenRetry = false
       for ((url, origin) in endpoints) {
+        val hostDomain = url.substringBefore("/wefeed-")
+        if (isHostBlocked(hostDomain)) continue
         val parsed =
           runCatching {
             val req =
@@ -785,6 +811,9 @@ class MovieBoxEngine(
               captureWebTokenFromHeader(resp.header("x-user"))
               val bodyStr = resp.body?.string().orEmpty()
               if (!resp.isSuccessful) {
+                if (resp.code == 403 || resp.code == 404) {
+                  markHostBlocked(hostDomain)
+                }
                 if ((resp.code == 400 || resp.code == 401) && bodyStr.contains("invalid token", true)) {
                   needsTokenRetry = true
                 }
@@ -794,7 +823,10 @@ class MovieBoxEngine(
                 parseSearchSuggestPayload(json)
               }
             }
-          }.getOrNull()
+          }.getOrElse { err ->
+            if (err is java.net.UnknownHostException) markHostBlocked(hostDomain)
+            null
+          }
         if (parsed != null && (parsed.first.isNotEmpty() || parsed.second.isNotEmpty())) {
           return@withContext parsed
         }
@@ -959,6 +991,8 @@ class MovieBoxEngine(
   private fun fetchDetailsFromHtml(subjectId: String, detailPath: String): MovieBoxRichDetail? {
     val encodedSlug = URLEncoder.encode(detailPath, "UTF-8")
     for (domain in STREAM_WEB_DOMAINS) {
+      if (isHostBlocked(domain)) continue
+      val refOrigin = refererOriginForDomain(domain)
       val parsed =
         runCatching {
           val url = "$domain/movies/$encodedSlug?id=$subjectId&type=/movie/detail&lang=en"
@@ -967,16 +1001,23 @@ class MovieBoxEngine(
               .url(url)
               .get()
               .addHeader("User-Agent", MovieBoxCrypto.WEB_USER_AGENT)
-              .addHeader("Referer", "$domain/")
+              .addHeader("Referer", "$refOrigin/")
               .addHeader("Accept", "text/html,application/xhtml+xml")
               .build()
           client.newCall(req).execute().use { resp ->
+            if (resp.code == 403 || resp.code == 404) {
+              markHostBlocked(domain)
+              return@use null
+            }
             if (!resp.isSuccessful) return@use null
             val html = resp.body?.string().orEmpty()
             if (html.length < 200) return@use null
             parseSeasonsFromHtml(html, subjectId, detailPath)
           }
-        }.getOrNull()
+        }.getOrElse { err ->
+          if (err is java.net.UnknownHostException) markHostBlocked(domain)
+          null
+        }
       if (parsed != null) return parsed
     }
     return null
@@ -1477,30 +1518,35 @@ class MovieBoxEngine(
     encodedDetailPath: String,
     token: String,
   ): Pair<Boolean, List<MovieBoxStream>> {
+    val refOrigin = refererOriginForDomain(domain)
     val playUrl =
       "$domain/wefeed-h5api-bff/subject/play?" +
         "subjectId=$subjectId&se=$season&ep=$episode&detailPath=$encodedDetailPath&" +
         "streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1"
     val referer =
-      "$domain/movies/$resolvedDetailPath?id=$subjectId&type=/movie/detail&detailSe=&detailEp=&lang=en"
+      "$refOrigin/movies/$resolvedDetailPath?id=$subjectId&type=/movie/detail&detailSe=&detailEp=&lang=en"
     val req =
       Request.Builder()
         .url(playUrl)
         .get()
         .addHeader("User-Agent", MovieBoxCrypto.WEB_USER_AGENT)
         .addHeader("Referer", referer)
+        .addHeader("Origin", refOrigin)
         .addHeader("Accept", "application/json")
         .addHeader("x-client-info", """{"timezone":"UTC"}""")
         .addHeader("x-request-lang", "en")
         .addHeader("x-vip-restrict", "0")
         .addHeader("x-no-high-risk-restrict", "0")
-        .addHeader("x-source", "moviebox")
         .apply { if (token.isNotBlank()) addHeader("Authorization", "Bearer $token") }
         .build()
 
     return runCatching {
       client.newCall(req).execute().use { resp ->
+        captureWebTokenFromHeader(resp.header("x-user"))
         if (!resp.isSuccessful) {
+          if (resp.code == 403 || resp.code == 404) {
+            markHostBlocked(domain)
+          }
           logApiFailure("web/play", resp.code, domain)
           return@use false to emptyList()
         }
@@ -1509,9 +1555,12 @@ class MovieBoxEngine(
           logApiFailure("web/play", resp.code, "$domain non-JSON")
           return@use false to emptyList()
         }
-        parseWebStreamsJson(domain, root, subjectId, season, episode)
+        parseWebStreamsJson(refOrigin, root, subjectId, season, episode)
       }
     }.getOrElse { err ->
+      if (err is java.net.UnknownHostException) {
+        markHostBlocked(domain)
+      }
       logApiFailure("web/play", 0, "$domain ${err::class.java.simpleName}")
       false to emptyList()
     }
@@ -1656,6 +1705,8 @@ class MovieBoxEngine(
         withContext(Dispatchers.IO) {
           val encodedDp = URLEncoder.encode(resolvedDetailPath, "UTF-8")
           for (domain in WORKING_WEB_DOMAINS) {
+            if (isHostBlocked(domain)) continue
+            val refOrigin = refererOriginForDomain(domain)
             val found =
               runCatching {
                 val url =
@@ -1665,15 +1716,22 @@ class MovieBoxEngine(
                     .url(url)
                     .get()
                     .addHeader("User-Agent", MovieBoxCrypto.WEB_USER_AGENT)
-                    .addHeader("Referer", "$domain/")
+                    .addHeader("Referer", "$refOrigin/")
                     .addHeader("Accept", "application/json")
                     .build()
                 client.newCall(req).execute().use { resp ->
+                  if (resp.code == 403 || resp.code == 404) {
+                    markHostBlocked(domain)
+                    return@use emptyList()
+                  }
                   if (!resp.isSuccessful) return@use emptyList()
                   val root = safeParseJsonObject(resp.body?.string().orEmpty()) ?: return@use emptyList()
                   extractCaptionsArray(root)
                 }
-              }.getOrDefault(emptyList())
+              }.getOrElse { err ->
+                if (err is java.net.UnknownHostException) markHostBlocked(domain)
+                emptyList()
+              }
             if (found.isNotEmpty()) return@withContext found
           }
           emptyList()
@@ -1868,6 +1926,7 @@ class MovieBoxEngine(
     private const val BOOTSTRAP_URL =
       "$BOOTSTRAP_HOST/wefeed-mobile-bff/tab/ranking-list?tabId=0&categoryType=4516404531735022304&page=1&perPage=1"
     private const val NATIVE_BACKOFF_MS = 5 * 60_000L
+    private const val DETAIL_REC_BACKOFF_MS = 30 * 60_000L
     private const val HOST_COOLDOWN_MS = 3 * 60_000L
     private const val SEARCH_BAD_REQ_COOLDOWN_MS = 60_000L
 
