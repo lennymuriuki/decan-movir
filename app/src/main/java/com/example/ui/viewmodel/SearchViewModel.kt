@@ -96,9 +96,15 @@ class SearchViewModel(
     }
     if (newQuery == prevQuery && _uiState.value.results.isNotEmpty()) return
     searchJob?.cancel()
+    if (newQuery.trim().length >= 2) {
+      val instantHits = catalogRepository.searchInstantLocal(newQuery)
+      if (instantHits.isNotEmpty()) {
+        _uiState.update { it.copy(results = instantHits, isOfflineFallback = false) }
+      }
+    }
     searchJob =
       viewModelScope.launch {
-        delay(300L)
+        delay(180L)
         executeSearch(newQuery)
       }
   }
@@ -168,17 +174,24 @@ class SearchViewModel(
   }
 
   private suspend fun executeSearch(query: String) {
-    _uiState.update { it.copy(isLoading = true) }
+    val trimmed = query.trim()
+    val instant = if (trimmed.length >= 2) catalogRepository.searchInstantLocal(trimmed) else emptyList()
+    _uiState.update { state ->
+      state.copy(
+        isLoading = true,
+        results = if (instant.isNotEmpty() && state.results.isEmpty()) instant else state.results,
+      )
+    }
     val (movies, suggestions, offline) = catalogRepository.searchCatalogWithSuggestions(query)
     _uiState.update { state ->
       val finalMovies =
         if (movies.isNotEmpty()) movies
-        else if (query.trim().isBlank()) state.results
+        else if (trimmed.isBlank()) state.results
         else emptyList()
       state.copy(
         isLoading = false,
         results = finalMovies,
-        suggestions = if (query.trim().length >= 2) suggestions else emptyList(),
+        suggestions = if (trimmed.length >= 2) suggestions else emptyList(),
         isOfflineFallback = offline,
       )
     }

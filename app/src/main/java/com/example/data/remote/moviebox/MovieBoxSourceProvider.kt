@@ -82,9 +82,17 @@ class MovieBoxSourceProvider(
     season: Int,
     episode: Int,
     detailPath: String?,
+    titleHint: String?,
   ): List<MovieBoxStream> =
     if (!isEnabled) emptyList()
-    else engine.getStreams(subjectId = subjectId, season = season, episode = episode, detailPath = detailPath)
+    else
+      engine.getStreams(
+        subjectId = subjectId,
+        season = season,
+        episode = episode,
+        detailPath = detailPath,
+        titleHint = titleHint,
+      )
 
   override suspend fun getSubtitles(
     subjectId: String,

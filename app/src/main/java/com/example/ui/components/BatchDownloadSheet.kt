@@ -173,6 +173,7 @@ fun BatchDownloadSheet(
             episode = ep,
             detailPath = resolvedMovie.detailPath,
             forceRefresh = rescanTrigger > 0,
+            titleHint = resolvedMovie.title,
           )
         }
         val subsDef = async {
@@ -628,6 +629,7 @@ fun BatchDownloadSheet(
                           season = selectedSeason,
                           episode = ep,
                           detailPath = resolvedMovie.detailPath,
+                          titleHint = resolvedMovie.title,
                         )
                       }
                       val subsDef = async {

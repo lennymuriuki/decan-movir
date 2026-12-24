@@ -109,9 +109,12 @@ import com.example.data.settings.AppSettings
 import com.example.data.settings.AppSettingsRepository
 import com.example.data.settings.LocalLibraryStore
 import com.example.data.settings.PlaybackProgressStore
+import com.example.data.admin.AdminAccess
 import com.example.notifications.DecanNotificationManager
 import com.example.util.UrlValidator
+import com.example.ui.components.CinemaSplashOverlay
 import com.example.ui.components.NotificationCenterSheet
+import com.example.ui.screens.AdminConsoleScreen
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.LibraryScreen
@@ -156,6 +159,7 @@ private const val ROUTE_PLAYER =
   "player?movieId={movieId}&se={se}&ep={ep}&pos={pos}&localUri={localUri}&localTitle={localTitle}&seriesKey={seriesKey}&phoneFolderId={phoneFolderId}&safTreeUri={safTreeUri}&safDocId={safDocId}"
 private const val ROUTE_DRAMA_PLAYER =
   "drama_player?movieId={movieId}&se={se}&ep={ep}&pos={pos}"
+private const val ROUTE_ADMIN = "admin_console"
 
 private fun buildDetailRoute(movieId: String): String = "detail/${Uri.encode(movieId)}"
 
@@ -214,35 +218,42 @@ fun DecanApp(
     onDispose { Firebase.auth.removeAuthStateListener(listener) }
   }
 
+  var showSplash by remember { mutableStateOf(true) }
   val user = currentUser
-  when {
-    user != null -> {
-      key(user.uid) {
-        AuthenticatedDecanApp(
-          user = user,
+  Box(modifier = Modifier.fillMaxSize()) {
+    when {
+      user != null -> {
+        key(user.uid) {
+          AuthenticatedDecanApp(
+            user = user,
+            localLibraryStore = localLibraryStore,
+            settingsRepository = settingsRepository,
+            pendingDeepLink = pendingDeepLink,
+            onConsumedDeepLink = onConsumedDeepLink,
+          )
+        }
+      }
+      appSettings.skippedSignIn -> {
+        GuestDecanApp(
+          isFirebaseConfigured = true,
           localLibraryStore = localLibraryStore,
           settingsRepository = settingsRepository,
           pendingDeepLink = pendingDeepLink,
           onConsumedDeepLink = onConsumedDeepLink,
+          onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+        )
+      }
+      else -> {
+        AuthScreen(
+          onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+          onSkipSignIn = { settingsRepository.setSkippedSignIn(true) },
         )
       }
     }
-    appSettings.skippedSignIn -> {
-      GuestDecanApp(
-        isFirebaseConfigured = true,
-        localLibraryStore = localLibraryStore,
-        settingsRepository = settingsRepository,
-        pendingDeepLink = pendingDeepLink,
-        onConsumedDeepLink = onConsumedDeepLink,
-        onAuthSuccess = { currentUser = Firebase.auth.currentUser },
-      )
-    }
-    else -> {
-      AuthScreen(
-        onAuthSuccess = { currentUser = Firebase.auth.currentUser },
-        onSkipSignIn = { settingsRepository.setSkippedSignIn(true) },
-      )
-    }
+    CinemaSplashOverlay(
+      visible = showSplash,
+      onDismiss = { showSplash = false },
+    )
   }
 }
 
@@ -1079,6 +1090,12 @@ private fun DecanMainShell(
                   }
                 },
                 onNotify = onNotify,
+                isAdmin =
+                  isSignedIn &&
+                    AdminAccess.isAdmin(
+                      if (isFirebaseConfigured) Firebase.auth.currentUser else null
+                    ),
+                onOpenAdminConsole = { navController.navigate(ROUTE_ADMIN) },
                 modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
               )
             }
@@ -1283,6 +1300,28 @@ private fun DecanMainShell(
                 onSetSubtitleFontScale = settingsRepository::setSubtitleFontScale,
                 onSetSubtitleTextColorArgb = settingsRepository::setSubtitleTextColorArgb,
                 onSetSubtitleBgOpacity = settingsRepository::setSubtitleBgOpacity,
+                onNotify = onNotify,
+              )
+            }
+
+            composable(ROUTE_ADMIN) {
+              AdminConsoleScreen(
+                catalogRepository = catalogRepository,
+                currentCacheBudgetMb = appSettings.cacheBudgetMb,
+                onApplyCacheBudgetMb = { budgetMb ->
+                  settingsRepository.setCacheBudgetMb(budgetMb)
+                  MediaResourceCacheManager.installCoilImageLoader(
+                    context = context,
+                    budgetMb = budgetMb,
+                    forceReinstall = true,
+                  )
+                },
+                onClearCaches = {
+                  MediaResourceCacheManager.clearAllCaches(context)
+                  catalogRepository.clearCachedCatalog()
+                  onNotify("Cleared image & catalog caches")
+                },
+                onBack = { navController.popBackStack() },
                 onNotify = onNotify,
               )
             }

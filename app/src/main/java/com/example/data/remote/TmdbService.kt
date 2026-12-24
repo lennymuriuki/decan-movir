@@ -18,9 +18,31 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class TmdbCastMember(
+  val id: Long,
+  val name: String,
+  val character: String,
+  val profileUrl: String,
+)
+
+data class TmdbWatchProvider(
+  val id: Int,
+  val name: String,
+  val logoUrl: String,
+  val type: String, // "Stream", "Rent", "Buy"
+)
+
+data class TmdbWatchAvailability(
+  val region: String,
+  val link: String,
+  val providers: List<TmdbWatchProvider>,
+)
+
 data class TmdbRichDetail(
   val movie: Movie,
   val recommendations: List<Movie>,
+  val cast: List<TmdbCastMember> = emptyList(),
+  val watchAvailability: TmdbWatchAvailability? = null,
 )
 
 class TmdbService(
@@ -60,6 +82,15 @@ class TmdbService(
     return withContext(Dispatchers.IO) {
       fetchJsonObject("$TMDB_BASE/movie/top_rated?language=en-US&page=$page")
         ?.let { parseListJson(it, forcedMediaKind = "movie", startRank = ((page - 1) * 20) + 1) }
+        .orEmpty()
+    }
+  }
+
+  suspend fun getUpcomingMovies(page: Int = 1): List<Movie> {
+    if (!isConfigured) return emptyList()
+    return withContext(Dispatchers.IO) {
+      fetchJsonObject("$TMDB_BASE/movie/upcoming?language=en-US&page=$page")
+        ?.let { parseListJson(it, forcedMediaKind = "movie", startRank = null) }
         .orEmpty()
     }
   }
@@ -225,12 +256,21 @@ class TmdbService(
     }
   }
 
-  suspend fun getDetail(mediaKind: String, tmdbId: Long): TmdbRichDetail? {
+  suspend fun getDetail(mediaKind: String, tmdbId: Long, region: String = "KE"): TmdbRichDetail? {
     if (!isConfigured || tmdbId <= 0L) return null
     val kind = if (mediaKind.equals("tv", ignoreCase = true)) "tv" else "movie"
     return withContext(Dispatchers.IO) {
-      val url = "$TMDB_BASE/$kind/$tmdbId?language=en-US&append_to_response=credits,recommendations"
-      fetchJsonObject(url)?.let { parseDetailJson(it, kind) }
+      val url = "$TMDB_BASE/$kind/$tmdbId?language=en-US&append_to_response=credits,recommendations,watch/providers"
+      fetchJsonObject(url)?.let { parseDetailJson(it, kind, region) }
+    }
+  }
+
+  suspend fun getWatchProviders(mediaKind: String, tmdbId: Long, region: String = "KE"): TmdbWatchAvailability? {
+    if (!isConfigured || tmdbId <= 0L) return null
+    val kind = if (mediaKind.equals("tv", ignoreCase = true)) "tv" else "movie"
+    return withContext(Dispatchers.IO) {
+      val root = fetchJsonObject("$TMDB_BASE/$kind/$tmdbId/watch/providers") ?: return@withContext null
+      parseWatchProvidersJson(root, preferredRegion = region)
     }
   }
 
@@ -303,7 +343,50 @@ class TmdbService(
       return items
     }
 
-    internal fun parseDetailJson(obj: JSONObject, mediaKind: String): TmdbRichDetail? {
+    internal fun parseWatchProvidersJson(
+      root: JSONObject,
+      preferredRegion: String = "KE",
+    ): TmdbWatchAvailability? {
+      val results = root.optJSONObject("results") ?: return null
+      val regionKey =
+        listOf(preferredRegion.uppercase(Locale.US), "US", "GB", "ZA")
+          .firstOrNull { results.has(it) }
+          ?: return null
+      val regionObj = results.optJSONObject(regionKey) ?: return null
+      val link = regionObj.optString("link")
+      val out = mutableListOf<TmdbWatchProvider>()
+      val seen = HashSet<String>()
+      fun collect(arrKey: String, label: String) {
+        val arr = regionObj.optJSONArray(arrKey) ?: return
+        for (i in 0 until arr.length()) {
+          val p = arr.optJSONObject(i) ?: continue
+          val name = p.optString("provider_name").trim()
+          if (name.isBlank() || !seen.add("${label}_$name")) continue
+          val logoPath = p.optString("logo_path").trim()
+          out.add(
+            TmdbWatchProvider(
+              id = p.optInt("provider_id", 0),
+              name = name,
+              logoUrl = if (logoPath.isNotBlank()) "https://image.tmdb.org/t/p/w92$logoPath" else "",
+              type = label,
+            )
+          )
+        }
+      }
+      collect("flatrate", "Stream")
+      collect("free", "Free")
+      collect("ads", "Free w/ Ads")
+      collect("rent", "Rent")
+      collect("buy", "Buy")
+      if (out.isEmpty()) return null
+      return TmdbWatchAvailability(region = regionKey, link = link, providers = out.take(10))
+    }
+
+    internal fun parseDetailJson(
+      obj: JSONObject,
+      mediaKind: String,
+      preferredRegion: String = "KE",
+    ): TmdbRichDetail? {
       val base = parseItemJson(obj, forcedMediaKind = mediaKind, rankPosition = null) ?: return null
       val genresArr = obj.optJSONArray("genres") ?: JSONArray()
       val genreNames = buildList {
@@ -376,12 +459,40 @@ class TmdbService(
             },
         )
 
+      val castArr = obj.optJSONObject("credits")?.optJSONArray("cast") ?: JSONArray()
+      val castList = buildList {
+        for (i in 0 until minOf(castArr.length(), 14)) {
+          val c = castArr.optJSONObject(i) ?: continue
+          val name = c.optString("name").trim()
+          if (name.isBlank()) continue
+          val profilePath = c.optString("profile_path").trim()
+          add(
+            TmdbCastMember(
+              id = c.optLong("id", i.toLong()),
+              name = name,
+              character = c.optString("character").trim(),
+              profileUrl = if (profilePath.isNotBlank()) "https://image.tmdb.org/t/p/w185$profilePath" else "",
+            )
+          )
+        }
+      }
+
       val recs =
         obj.optJSONObject("recommendations")?.let {
           parseListJson(it, forcedMediaKind = mediaKind, startRank = null)
         }.orEmpty()
 
-      return TmdbRichDetail(movie = updated, recommendations = recs)
+      val watchAvail =
+        obj.optJSONObject("watch/providers")?.let {
+          parseWatchProvidersJson(it, preferredRegion = preferredRegion)
+        }
+
+      return TmdbRichDetail(
+        movie = updated,
+        recommendations = recs,
+        cast = castList,
+        watchAvailability = watchAvail,
+      )
     }
 
     private fun parseItemJson(

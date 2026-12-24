@@ -72,6 +72,7 @@ interface MovieSourceProvider {
     season: Int = 0,
     episode: Int = 0,
     detailPath: String? = null,
+    titleHint: String? = null,
   ): List<MovieBoxStream> = emptyList()
 
   suspend fun getSubtitles(

@@ -21,8 +21,8 @@ import okhttp3.OkHttpClient
  * Avoids file-lock leaks on reinstall and respects low-RAM devices (RGB_565, no crossfade).
  */
 object MediaResourceCacheManager {
-  const val DEFAULT_CACHE_BUDGET_MB = 500
-  val ALLOWED_BUDGET_MB_OPTIONS = listOf(100, 250, 500, 1024)
+  const val DEFAULT_CACHE_BUDGET_MB = 60
+  val ALLOWED_BUDGET_MB_OPTIONS = listOf(60, 100, 250, 500, 1024)
   private const val MIN_MEDIA_CACHE_BYTES = 16L * 1024L * 1024L
   private const val MIN_MEMORY_CACHE_BYTES = 16L * 1024L * 1024L
   private const val MAX_MEMORY_CACHE_BYTES = 64L * 1024L * 1024L

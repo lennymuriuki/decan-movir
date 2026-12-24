@@ -107,6 +107,7 @@ import com.example.ui.components.PhoneVideoFolderRow
 import com.example.ui.components.PhoneVideoRow
 import com.example.ui.navigation.OfflineLibraryNavState
 import com.example.ui.navigation.OfflineLibraryTab
+import com.example.util.MediaExportHelper
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -143,6 +144,41 @@ fun DownloadsScreen(
   var selectedFolderKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
   var pendingStorageLoc by remember { mutableStateOf<DownloadStorageLocation?>(null) }
   var pendingGalleryTask by remember { mutableStateOf<DownloadTaskInfo?>(null) }
+  var pendingExportSource by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+  val exportDocumentLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { destUri ->
+      val pending = pendingExportSource
+      pendingExportSource = null
+      if (destUri != null && pending != null) {
+        val (srcUri, title) = pending
+        scope.launch {
+          MediaExportHelper.exportVideoToDocumentUri(context, srcUri, destUri)
+            .onSuccess { bytes ->
+              val sizeLabel = LocalPhoneVideoRepository.formatFileSize(bytes)
+              onNotify("Exported \"$title\" ($sizeLabel)")
+            }
+            .onFailure { err ->
+              onNotify(err.localizedMessage ?: "Export failed")
+            }
+        }
+      }
+    }
+
+  fun startExportVideo(uriString: String, title: String, mimeType: String? = null) {
+    if (uriString.isBlank()) {
+      onNotify("File unavailable for export")
+      return
+    }
+    pendingExportSource = uriString to title
+    val suggested = MediaExportHelper.buildSuggestedExportFilename(title, uriString, mimeType)
+    exportDocumentLauncher.launch(suggested)
+  }
+
+  fun startShareVideo(uriString: String, title: String, mimeType: String? = null) {
+    MediaExportHelper.shareVideo(context, uriString, title, mimeType)
+      .onFailure { err -> onNotify(err.localizedMessage ?: "Unable to share video") }
+  }
 
   // Phone videos & SAF state
   var hasVideoPermission by remember {
@@ -910,6 +946,14 @@ fun DownloadsScreen(
                 }
               },
               onPlay = { launchOfflineTaskPlayback(task, openedSeries.key) },
+              onShare =
+                if (task.isCompleted && task.isVideo && localUri.isNotBlank()) {
+                  { startShareVideo(localUri, ep.episodeTitle, task.mimeType) }
+                } else null,
+              onExport =
+                if (task.isCompleted && task.isVideo && localUri.isNotBlank()) {
+                  { startExportVideo(localUri, ep.episodeTitle, task.mimeType) }
+                } else null,
               onMarkWatched = {
                 progressStore?.markAsWatched(
                   movieId = task.movieId,
@@ -1079,6 +1123,8 @@ fun DownloadsScreen(
                   }
                 },
                 onPlay = { launchOfflineTaskPlayback(task, null) },
+                onShare = { startShareVideo(localUri, task.cleanDisplayTitle, task.mimeType) },
+                onExport = { startExportVideo(localUri, task.cleanDisplayTitle, task.mimeType) },
                 onMarkWatched = {
                   progressStore?.markAsWatched(
                     movieId = task.movieId,
@@ -1339,6 +1385,8 @@ fun DownloadsScreen(
                   onPlayPhoneVideo?.invoke(vid, resume, displayedSafVideos)
                     ?: onPlayLocalFile(vid.contentUri, vid.title)
                 },
+                onShare = { startShareVideo(vid.contentUri, vid.title, vid.mimeType) },
+                onExport = { startExportVideo(vid.contentUri, vid.title, vid.mimeType) },
               )
             }
           } else if (navState.activePhoneFolderId != null) {
@@ -1363,6 +1411,8 @@ fun DownloadsScreen(
                   onPlayPhoneVideo?.invoke(vid, resume, activePhoneFolderVideos)
                     ?: onPlayLocalFile(vid.contentUri, vid.title)
                 },
+                onShare = { startShareVideo(vid.contentUri, vid.title, vid.mimeType) },
+                onExport = { startExportVideo(vid.contentUri, vid.title, vid.mimeType) },
               )
             }
           } else {
@@ -1473,6 +1523,8 @@ fun DownloadsScreen(
                     onPlayPhoneVideo?.invoke(vid, resume, activePhoneFolderVideos)
                       ?: onPlayLocalFile(vid.contentUri, vid.title)
                   },
+                  onShare = { startShareVideo(vid.contentUri, vid.title, vid.mimeType) },
+                  onExport = { startExportVideo(vid.contentUri, vid.title, vid.mimeType) },
                 )
               }
             }
@@ -1545,6 +1597,14 @@ fun DownloadsScreen(
                     } else null
                   launchOfflineTaskPlayback(task, sKey)
                 },
+                onShare =
+                  if (task.isCompleted && task.isVideo && localUri.isNotBlank()) {
+                    { startShareVideo(localUri, task.cleanDisplayTitle, task.mimeType) }
+                  } else null,
+                onExport =
+                  if (task.isCompleted && task.isVideo && localUri.isNotBlank()) {
+                    { startExportVideo(localUri, task.cleanDisplayTitle, task.mimeType) }
+                  } else null,
                 onDelete = {
                   performDeleteTasks(listOf(task))
                   onNotify("Removed ${task.title}")

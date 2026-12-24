@@ -37,6 +37,8 @@ import androidx.compose.material.icons.filled.PermMedia
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.SdStorage
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -649,6 +651,8 @@ fun OfflineEpisodeOrMovieRow(
   onLongPress: () -> Unit = {},
   onPlay: () -> Unit,
   onSaveToGallery: (() -> Unit)? = null,
+  onShare: (() -> Unit)? = null,
+  onExport: (() -> Unit)? = null,
   onMarkWatched: (() -> Unit)? = null,
   onDelete: (() -> Unit)? = null,
 ) {
@@ -779,7 +783,7 @@ fun OfflineEpisodeOrMovieRow(
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(2.dp),
       ) {
-        if (onSaveToGallery != null || onMarkWatched != null || onDelete != null) {
+        if (onShare != null || onExport != null || onSaveToGallery != null || onMarkWatched != null || onDelete != null) {
           Box {
             IconButton(
               onClick = { menuExpanded = true },
@@ -793,6 +797,26 @@ fun OfflineEpisodeOrMovieRow(
               )
             }
             DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+              if (onShare != null) {
+                DropdownMenuItem(
+                  text = { Text("Share Video") },
+                  leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                  onClick = {
+                    menuExpanded = false
+                    onShare()
+                  },
+                )
+              }
+              if (onExport != null) {
+                DropdownMenuItem(
+                  text = { Text("Export File…") },
+                  leadingIcon = { Icon(Icons.Filled.SaveAlt, contentDescription = null) },
+                  onClick = {
+                    menuExpanded = false
+                    onExport()
+                  },
+                )
+              }
               if (onMarkWatched != null) {
                 DropdownMenuItem(
                   text = { Text("Mark as Watched") },
@@ -906,6 +930,8 @@ fun PhoneVideoRow(
   video: PhoneVideoItem,
   watchProgress: DownloadWatchProgress?,
   onPlay: () -> Unit,
+  onShare: (() -> Unit)? = null,
+  onExport: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -947,5 +973,7 @@ fun PhoneVideoRow(
     itemTestTag = "phone_video_${enriched.id}",
     playTestTag = "play_phone_video_${enriched.id}",
     onPlay = onPlay,
+    onShare = onShare,
+    onExport = onExport,
   )
 }

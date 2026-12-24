@@ -63,6 +63,10 @@ class MovieCatalogRepository(
   private val streamCache = ConcurrentHashMap<String, Pair<Long, List<MovieBoxStream>>>()
   private val subtitleCache = ConcurrentHashMap<String, Pair<Long, List<MovieBoxSubtitle>>>()
   private val recCache = ConcurrentHashMap<String, Pair<Long, List<Movie>>>()
+  private val searchResultCache = ConcurrentHashMap<String, Pair<Long, Triple<List<Movie>, List<MovieBoxSuggestion>, Boolean>>>()
+  private val tmdbRichDetailCache = ConcurrentHashMap<String, Pair<Long, TmdbRichDetail>>()
+  private val searchQueryCounts = ConcurrentHashMap<String, Int>()
+  private val zeroResultQueryCounts = ConcurrentHashMap<String, Int>()
   private val playableResolutionCache = ConcurrentHashMap<String, Movie>()
   private val unmatchedScanCache = ConcurrentHashMap<String, Long>()
   private val downloadableVerifiedCache = ConcurrentHashMap<String, Boolean>()
@@ -121,7 +125,66 @@ class MovieCatalogRepository(
     streamCache.clear()
     subtitleCache.clear()
     recCache.clear()
+    searchResultCache.clear()
+    tmdbRichDetailCache.clear()
     snapshotPrefs?.edit()?.remove(SNAPSHOT_KEY)?.apply()
+  }
+
+  fun getSearchAnalytics(): Pair<List<Pair<String, Int>>, List<Pair<String, Int>>> {
+    val top = searchQueryCounts.entries.sortedByDescending { it.value }.take(15).map { it.key to it.value }
+    val zero = zeroResultQueryCounts.entries.sortedByDescending { it.value }.take(15).map { it.key to it.value }
+    return top to zero
+  }
+
+  fun getCachedMovieCount(): Int = cache.size
+
+  fun searchInstantLocal(query: String, limit: Int = 36): List<Movie> {
+    val clean = query.trim()
+    if (clean.isBlank()) return emptyList()
+    return rankSearchResults(clean, searchLocalCache(clean)).take(limit)
+  }
+
+  suspend fun getUpcomingMovies(): List<Movie> {
+    if (!tmdbService.isConfigured) return emptyList()
+    return runCatching {
+      tmdbService.getUpcomingMovies(page = 1).filter(::isValidCinemaEntry).also { list ->
+        list.forEach { cache.putIfAbsent(it.id, it) }
+      }
+    }.getOrDefault(emptyList())
+  }
+
+  suspend fun getTmdbRichDetail(movie: Movie, region: String = "KE"): TmdbRichDetail? {
+    if (!tmdbService.isConfigured) return null
+    val cacheKey = "${movie.id}_$region"
+    tmdbRichDetailCache[cacheKey]?.let { (ts, detail) ->
+      if ((System.currentTimeMillis() - ts) < DETAIL_CACHE_TTL_MS) return detail
+    }
+    val mediaKind =
+      if (movie.mediaType.equals("Series", true) || movie.mediaType.equals("Anime", true) || movie.mediaType.equals("Drama", true) || movie.id.startsWith("tmdb_tv_")) {
+        "tv"
+      } else {
+        "movie"
+      }
+    val tmdbId =
+      when {
+        movie.id.startsWith("tmdb_tv_") -> movie.id.removePrefix("tmdb_tv_").toLongOrNull()
+        movie.id.startsWith("tmdb_movie_") -> movie.id.removePrefix("tmdb_movie_").toLongOrNull()
+        else -> null
+      } ?: run {
+        val hit =
+          runCatching { tmdbService.searchMulti(movie.title, page = 1) }
+            .getOrDefault(emptyList())
+            .firstOrNull { normalizeTitleKey(it.title) == normalizeTitleKey(movie.title) }
+            ?: return@run null
+        hit.id.removePrefix("tmdb_tv_").removePrefix("tmdb_movie_").toLongOrNull()
+      } ?: return null
+
+    return runCatching {
+      tmdbService.getDetail(mediaKind, tmdbId, region = region)?.also { detail ->
+        tmdbRichDetailCache[cacheKey] = System.currentTimeMillis() to detail
+        detail.recommendations.forEach { cache.putIfAbsent(it.id, it) }
+      }
+    }.getOrNull()
   }
 
   suspend fun loadHomeCatalog(forceRefresh: Boolean = false): CatalogFeedResult = coroutineScope {
@@ -797,8 +860,9 @@ class MovieCatalogRepository(
                 1
               } else 0
             val streams =
-              runCatching { getStreams(cand.subjectId, se, if (se > 0) 1 else 0, cand.detailPath) }
-                .getOrDefault(emptyList())
+              runCatching {
+                getStreams(cand.subjectId, se, if (se > 0) 1 else 0, cand.detailPath, titleHint = cand.title)
+              }.getOrDefault(emptyList())
             cand to streams.isNotEmpty()
           }
         }
@@ -997,6 +1061,14 @@ class MovieCatalogRepository(
       return@coroutineScope Triple(current, emptyList(), current === OfflineCatalogFallback.movies)
     }
 
+    val normQueryKey = cleanQuery.lowercase(Locale.US)
+    searchResultCache[normQueryKey]?.let { (ts, cachedResult) ->
+      if ((System.currentTimeMillis() - ts) < SEARCH_CACHE_TTL_MS && cachedResult.first.isNotEmpty()) {
+        searchQueryCounts[normQueryKey] = (searchQueryCounts[normQueryKey] ?: 0) + 1
+        return@coroutineScope cachedResult
+      }
+    }
+
     try {
       val directIdDeferred =
         if (sourceProvider.isEnabled && cleanQuery.length >= 10 && cleanQuery.all(Char::isDigit)) {
@@ -1074,7 +1146,14 @@ class MovieCatalogRepository(
       val combinedAll = (deduped + cacheExtras).distinctBy { it.id }
       val ranked = rankSearchResults(cleanQuery, combinedAll)
 
-      Triple(ranked, suggestions, deduped.isEmpty() && ranked.isEmpty())
+      val result = Triple(ranked, suggestions, deduped.isEmpty() && ranked.isEmpty())
+      searchQueryCounts[normQueryKey] = (searchQueryCounts[normQueryKey] ?: 0) + 1
+      if (ranked.isEmpty()) {
+        zeroResultQueryCounts[normQueryKey] = (zeroResultQueryCounts[normQueryKey] ?: 0) + 1
+      } else {
+        searchResultCache[normQueryKey] = System.currentTimeMillis() to result
+      }
+      result
     } catch (e: CancellationException) {
       throw e
     } catch (_: Exception) {
@@ -1176,6 +1255,7 @@ class MovieCatalogRepository(
     episode: Int = 0,
     detailPath: String? = null,
     forceRefresh: Boolean = false,
+    titleHint: String? = null,
   ): List<MovieBoxStream> {
     if (!sourceProvider.isEnabled || subjectId.isBlank()) return emptyList()
     val key = "${subjectId}_${season}_${episode}"
@@ -1183,12 +1263,19 @@ class MovieCatalogRepository(
     if (!forceRefresh && hit != null && (System.currentTimeMillis() - hit.first) < STREAM_CACHE_TTL_MS) {
       return hit.second
     }
+    val cachedMovie = cache.values.firstOrNull { it.subjectId == subjectId }
+    val resolvedDetailPath =
+      detailPath?.takeIf { it.isNotBlank() }
+        ?: richDetailCache[subjectId]?.second?.detailPath?.takeIf { it.isNotBlank() }
+        ?: cachedMovie?.detailPath?.takeIf { it.isNotBlank() }
+    val resolvedTitle = titleHint?.takeIf { it.isNotBlank() } ?: cachedMovie?.title
     return runCatching {
       sourceProvider.getStreams(
         subjectId = subjectId,
         season = season,
         episode = episode,
-        detailPath = detailPath,
+        detailPath = resolvedDetailPath,
+        titleHint = resolvedTitle,
       ).also { resolved ->
         if (resolved.isNotEmpty()) {
           streamCache[key] = System.currentTimeMillis() to resolved
@@ -1555,15 +1642,15 @@ class MovieCatalogRepository(
       val root =
         JSONObject().apply {
           put("savedAt", System.currentTimeMillis())
-          put("spotlight", encodeSnapshotMovies(feed.spotlight.take(7)))
-          put("rankings", encodeSnapshotMovies(feed.rankings.take(24)))
-          put("anime", encodeSnapshotMovies(feed.anime.take(24)))
-          put("recommendations", encodeSnapshotMovies(feed.recommendations.take(14)))
-          put("allMovies", encodeSnapshotMovies(feed.allMovies.take(80)))
+          put("spotlight", encodeSnapshotMovies(feed.spotlight.take(10)))
+          put("rankings", encodeSnapshotMovies(feed.rankings.take(30)))
+          put("anime", encodeSnapshotMovies(feed.anime.take(30)))
+          put("recommendations", encodeSnapshotMovies(feed.recommendations.take(24)))
+          put("allMovies", encodeSnapshotMovies(feed.allMovies.take(200)))
           put(
             "rails",
             JSONArray().apply {
-              feed.rails.take(6).forEach { r ->
+              feed.rails.take(12).forEach { r ->
                 put(
                   JSONObject().apply {
                     put("id", r.id)
@@ -1674,11 +1761,12 @@ class MovieCatalogRepository(
   companion object {
     private const val BASE_URL = "https://itunes.apple.com/"
     private const val SNAPSHOT_KEY = "catalog_home_snapshot_v3"
-    const val DISK_CACHE_FRESH_TTL_MS = 6L * 3600_000L
-    private const val SNAPSHOT_STALE_RETAIN_MS = 24L * 3600_000L
-    private const val HOME_CACHE_TTL_MS = 5 * 60_000L
-    private const val DETAIL_CACHE_TTL_MS = 5 * 60_000L
-    private const val STREAM_CACHE_TTL_MS = 3 * 60_000L
+    const val DISK_CACHE_FRESH_TTL_MS = 12L * 3600_000L
+    private const val SNAPSHOT_STALE_RETAIN_MS = 7L * 24L * 3600_000L
+    private const val HOME_CACHE_TTL_MS = 15 * 60_000L
+    private const val DETAIL_CACHE_TTL_MS = 30 * 60_000L
+    private const val STREAM_CACHE_TTL_MS = 10 * 60_000L
+    private const val SEARCH_CACHE_TTL_MS = 10 * 60_000L
     private const val SCAN_RETRY_COOLDOWN_MS = 5 * 60_000L
 
     fun createDefaultApi(): ItunesMovieApi {

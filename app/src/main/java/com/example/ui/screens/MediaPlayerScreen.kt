@@ -467,7 +467,14 @@ fun MediaPlayerScreen(
       failedStreamUrls = emptySet()
     }
     val streamsDef = scope.async {
-      catalogRepository.getStreams(sid, se, ep, detailPath, forceRefresh = forceRefresh)
+      catalogRepository.getStreams(
+        sid,
+        se,
+        ep,
+        detailPath,
+        forceRefresh = forceRefresh,
+        titleHint = movie?.title,
+      )
     }
     val subsDef = scope.async {
       catalogRepository.getSubtitles(sid, se, ep, detailPath = detailPath)
@@ -477,9 +484,10 @@ fun MediaPlayerScreen(
     streams = resolvedStreams
     val playableDirect = resolvedStreams.filter { it.isPlayableDirect }
     val candidates = playableDirect.ifEmpty { resolvedStreams }
+    val targetQuality = resolveAdaptiveTargetQuality(context, appSettings.preferredQuality)
     val preferred =
-      candidates.firstOrNull { it.qualityValue == appSettings.preferredQuality }
-        ?: candidates.minByOrNull { abs(it.qualityValue - appSettings.preferredQuality) }
+      candidates.firstOrNull { it.qualityValue == targetQuality }
+        ?: candidates.minByOrNull { abs(it.qualityValue - targetQuality) }
         ?: candidates.firstOrNull()
     activeStream = preferred
     loadSubtitlesForEpisode(resolvedSubs)
@@ -1820,12 +1828,12 @@ fun MediaPlayerScreen(
           }
 
           items(
-            recommendations.chunked(2),
+            recommendations.chunked(4),
             key = { row -> "rec_row_${row.joinToString("_") { it.id }}" },
           ) { rowItems ->
             Row(
               modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(12.dp),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
               for (rec in rowItems) {
                 PlayerRecommendationPosterCard(
@@ -1840,7 +1848,9 @@ fun MediaPlayerScreen(
                   modifier = Modifier.weight(1f),
                 )
               }
-              if (rowItems.size == 1) Spacer(modifier = Modifier.weight(1f))
+              repeat((4 - rowItems.size).coerceAtLeast(0)) {
+                Spacer(modifier = Modifier.weight(1f))
+              }
             }
           }
         }
@@ -2037,3 +2047,21 @@ private fun ResourceDropdownPill(
     }
   }
 }
+
+private fun resolveAdaptiveTargetQuality(context: Context, preferredQuality: Int): Int {
+  if (preferredQuality > 0) return preferredQuality
+  return runCatching {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+      ?: return@runCatching 480
+    val net = cm.activeNetwork ?: return@runCatching 480
+    val caps = cm.getNetworkCapabilities(net) ?: return@runCatching 480
+    val downKbps = caps.linkDownstreamBandwidthKbps
+    when {
+      downKbps >= 10_000 -> 1080
+      downKbps >= 4_000 -> 720
+      downKbps >= 1_500 -> 480
+      else -> 360
+    }
+  }.getOrDefault(480)
+}
+

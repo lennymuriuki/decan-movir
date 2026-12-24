@@ -148,5 +148,135 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(movieId);
       }
     }
+
+    function isAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email == 'lennymuriuki7@gmail.com' &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isValidReview(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+             data.movieId is string && data.movieId.size() >= 1 && data.movieId.size() <= 120 &&
+             data.movieTitle is string && data.movieTitle.size() >= 1 && data.movieTitle.size() <= 200 &&
+             data.rating is int && data.rating >= 1 && data.rating <= 10 &&
+             data.reviewText is string && data.reviewText.size() >= 1 && data.reviewText.size() <= 1000 &&
+             data.flagged is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStreamReport(data) {
+      return data.reporterUid is string && data.reporterUid == request.auth.uid &&
+             data.movieId is string && data.movieId.size() >= 1 && data.movieId.size() <= 120 &&
+             data.movieTitle is string && data.movieTitle.size() >= 1 && data.movieTitle.size() <= 200 &&
+             data.subjectId is string && data.subjectId.size() <= 64 &&
+             data.season is int && data.season >= 0 && data.season <= 100 &&
+             data.episode is int && data.episode >= 0 && data.episode <= 5000 &&
+             data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500 &&
+             data.status in ['OPEN', 'RESOLVED', 'DISMISSED'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidCatalogOverride(data) {
+      return data.movieId is string && data.movieId.size() >= 1 && data.movieId.size() <= 120 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.genre is string && data.genre.size() <= 60 &&
+             data.status in ['DRAFT', 'SCHEDULED', 'PUBLISHED'] &&
+             data.featured is bool &&
+             data.updatedBy is string && data.updatedBy == request.auth.uid &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /reviews/{reviewId} {
+      allow get, list: if true;
+      allow create: if isSignedIn() &&
+                       isValidId(reviewId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'userName', 'movieId', 'movieTitle',
+                         'rating', 'reviewText', 'flagged', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'userName', 'movieId', 'movieTitle',
+                         'rating', 'reviewText', 'flagged', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().flagged == false &&
+                       isValidReview(incoming());
+      allow update: if isValidId(reviewId) && (
+                       (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['flagged', 'updatedAt']) &&
+                        incoming().flagged is bool && incoming().updatedAt is timestamp && incoming().updatedAt <= request.time) ||
+                       (isSignedIn() && existing().userId == request.auth.uid &&
+                        incoming().userId == existing().userId &&
+                        incoming().movieId == existing().movieId &&
+                        incoming().createdAt == existing().createdAt &&
+                        incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'reviewText', 'updatedAt']) &&
+                        isValidReview(incoming()))
+                     );
+      allow delete: if isValidId(reviewId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+    }
+
+    match /stream_reports/{reportId} {
+      allow get: if isAdmin() || (isSignedIn() && existing().reporterUid == request.auth.uid);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+                       isValidId(reportId) &&
+                       incoming().keys().hasAll([
+                         'reporterUid', 'movieId', 'movieTitle', 'subjectId',
+                         'season', 'episode', 'reason', 'status', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'reporterUid', 'movieId', 'movieTitle', 'subjectId',
+                         'season', 'episode', 'reason', 'status', 'createdAt'
+                       ]) &&
+                       incoming().status == 'OPEN' &&
+                       isValidStreamReport(incoming());
+      allow update: if isAdmin() &&
+                       isValidId(reportId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status']) &&
+                       incoming().status in ['OPEN', 'RESOLVED', 'DISMISSED'];
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    match /catalog_overrides/{itemId} {
+      allow get, list: if true;
+      allow create, update: if isAdmin() && isValidId(itemId) && isValidCatalogOverride(incoming());
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    match /home_config/{docId} {
+      allow get, list: if true;
+      allow create, update: if isAdmin() &&
+                               isValidId(docId) &&
+                               incoming().cacheBudgetMb is int &&
+                               incoming().cacheBudgetMb >= 60 &&
+                               incoming().cacheBudgetMb <= 1024 &&
+                               incoming().updatedBy == request.auth.uid &&
+                               incoming().updatedAt is timestamp &&
+                               incoming().updatedAt <= request.time;
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /announcements/{alertId} {
+      allow get, list: if true;
+      allow create, update: if isAdmin() &&
+                               isValidId(alertId) &&
+                               incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 120 &&
+                               incoming().message is string && incoming().message.size() >= 1 && incoming().message.size() <= 500 &&
+                               incoming().active is bool &&
+                               incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+      allow delete: if isAdmin() && isValidId(alertId);
+    }
+
+    match /user_roles/{uid} {
+      allow get: if isAdmin() || isOwner(uid);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+                               isValidId(uid) &&
+                               incoming().role in ['VIEWER', 'MODERATOR', 'EDITOR'] &&
+                               incoming().banned is bool &&
+                               incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow delete: if isAdmin() && isValidId(uid);
+    }
   }
 }

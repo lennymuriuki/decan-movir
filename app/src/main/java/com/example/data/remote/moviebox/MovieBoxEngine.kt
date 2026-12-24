@@ -27,10 +27,53 @@ class MovieBoxEngine(
 ) {
   private val deviceId = MovieBoxCrypto.generateDeviceId()
   private val tokenMutex = Mutex()
+  private val webTokenMutex = Mutex()
   private val streamIdCache = ConcurrentHashMap<String, String>()
   private val detailPathCache = ConcurrentHashMap<String, String>()
+  private val captionsCache = ConcurrentHashMap<String, List<MovieBoxSubtitle>>()
   @Volatile private var bearerToken: String? = null
+  @Volatile private var webBearerToken: String? = null
   @Volatile private var nativeBlockedUntilMs: Long = 0L
+
+  private fun captureWebTokenFromHeader(xUserHeader: String?) {
+    if (xUserHeader.isNullOrBlank()) return
+    val token = safeParseJsonObject(xUserHeader)?.optString("token").orEmpty().trim()
+    if (token.isNotBlank()) {
+      webBearerToken = token
+    }
+  }
+
+  private suspend fun bootstrapWebToken(force: Boolean = false): String =
+    webTokenMutex.withLock {
+      val current = webBearerToken
+      if (!current.isNullOrBlank() && !force) return@withLock current
+      withContext(Dispatchers.IO) {
+        val urls =
+          listOf(
+            "$API_BASE/home?host=moviebox.ph" to "https://moviebox.ph/",
+            "https://123moviesfree.club/wefeed-h5api-bff/subject/trending?page=1&perPage=1" to "https://123moviesfree.club/",
+          )
+        for ((url, ref) in urls) {
+          val grabbed =
+            runCatching {
+              val req =
+                Request.Builder()
+                  .url(url)
+                  .get()
+                  .addHeader("User-Agent", MovieBoxCrypto.WEB_USER_AGENT)
+                  .addHeader("Referer", ref)
+                  .addHeader("Accept", "application/json")
+                  .build()
+              client.newCall(req).execute().use { resp ->
+                captureWebTokenFromHeader(resp.header("x-user"))
+                webBearerToken.orEmpty()
+              }
+            }.getOrDefault("")
+          if (grabbed.isNotBlank()) return@withContext grabbed
+        }
+        webBearerToken.orEmpty()
+      }
+    }
 
   internal fun isNativeTemporarilyBlocked(): Boolean =
     System.currentTimeMillis() < nativeBlockedUntilMs
@@ -151,6 +194,7 @@ class MovieBoxEngine(
 
       val root =
         client.newCall(req).execute().use { resp ->
+          captureWebTokenFromHeader(resp.header("x-user"))
           if (!resp.isSuccessful) {
             logApiFailure("web/home", resp.code)
             throw IllegalStateException("Catalog service unavailable")
@@ -258,6 +302,7 @@ class MovieBoxEngine(
                 .addHeader("Accept", "application/json")
                 .build()
             client.newCall(req).execute().use { resp ->
+              captureWebTokenFromHeader(resp.header("x-user"))
               if (!resp.isSuccessful) {
                 logApiFailure("web/trending", resp.code, domain)
                 return@use emptyList()
@@ -554,8 +599,14 @@ class MovieBoxEngine(
     (webDeferred.await() + mobileDeferred.await()).distinctBy { it.id }
   }
 
-  private suspend fun searchWeb(query: String, page: Int, perPage: Int): List<Movie> =
+  private suspend fun searchWeb(
+    query: String,
+    page: Int,
+    perPage: Int,
+    retryAuth: Boolean = true,
+  ): List<Movie> =
     withContext(Dispatchers.IO) {
+      val webToken = bootstrapWebToken(force = false)
       val payload =
         JSONObject().apply {
           put("keyword", query)
@@ -565,10 +616,13 @@ class MovieBoxEngine(
         }
       val endpoints =
         listOf(
-          "$API_BASE/subject/search",
-          "https://123moviesfree.club/wefeed-h5api-bff/subject/search",
+          "$API_BASE/subject/search" to "https://moviebox.ph",
+          "https://123moviesfree.club/wefeed-h5api-bff/subject/search" to "https://123moviesfree.club",
+          "https://netnaija.film/wefeed-h5api-bff/subject/search" to "https://netnaija.film",
+          "https://movieboxhd.net/wefeed-h5api-bff/subject/search" to "https://movieboxhd.net",
         )
-      for (url in endpoints) {
+      var needsTokenRetry = false
+      for ((url, origin) in endpoints) {
         val parsed =
           runCatching {
             val req =
@@ -578,24 +632,36 @@ class MovieBoxEngine(
                   payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
                 )
                 .addHeader("User-Agent", MovieBoxCrypto.WEB_USER_AGENT)
-                .addHeader("Referer", "https://123moviesfree.club/")
-                .addHeader("Origin", "https://123moviesfree.club")
+                .addHeader("Referer", "$origin/")
+                .addHeader("Origin", origin)
                 .addHeader("Accept", "application/json")
                 .addHeader("x-client-info", """{"timezone":"UTC"}""")
                 .addHeader("x-request-lang", "en")
                 .addHeader("x-source", "moviebox")
+                .apply {
+                  if (webToken.isNotBlank()) addHeader("Authorization", "Bearer $webToken")
+                }
                 .build()
             client.newCall(req).execute().use { resp ->
+              captureWebTokenFromHeader(resp.header("x-user"))
+              val bodyStr = resp.body?.string().orEmpty()
               if (!resp.isSuccessful) {
-                logApiFailure("web/search", resp.code)
+                if ((resp.code == 400 || resp.code == 401) && bodyStr.contains("invalid token", true)) {
+                  needsTokenRetry = true
+                }
+                logApiFailure("web/search", resp.code, origin)
                 emptyList()
               } else {
-                val json = safeParseJsonObject(resp.body?.string().orEmpty()) ?: return@use emptyList()
+                val json = safeParseJsonObject(bodyStr) ?: return@use emptyList()
                 parseSearchResultsJson(json)
               }
             }
           }.getOrDefault(emptyList())
         if (parsed.isNotEmpty()) return@withContext parsed
+      }
+      if (needsTokenRetry && retryAuth) {
+        bootstrapWebToken(force = true)
+        return@withContext searchWeb(query, page, perPage, retryAuth = false)
       }
       emptyList()
     }
@@ -633,10 +699,14 @@ class MovieBoxEngine(
   suspend fun searchSuggest(query: String): List<MovieBoxSuggestion> =
     searchSuggestFull(query).first
 
-  suspend fun searchSuggestFull(query: String): Pair<List<MovieBoxSuggestion>, List<Movie>> =
+  suspend fun searchSuggestFull(
+    query: String,
+    retryAuth: Boolean = true,
+  ): Pair<List<MovieBoxSuggestion>, List<Movie>> =
     withContext(Dispatchers.IO) {
       val cleanQuery = query.trim()
       if (cleanQuery.isBlank()) return@withContext emptyList<MovieBoxSuggestion>() to emptyList()
+      val webToken = bootstrapWebToken(force = false)
 
       val payload =
         JSONObject().apply {
@@ -645,10 +715,12 @@ class MovieBoxEngine(
         }
       val endpoints =
         listOf(
-          "$API_BASE/subject/search-suggest",
-          "https://123moviesfree.club/wefeed-h5api-bff/subject/search-suggest",
+          "$API_BASE/subject/search-suggest" to "https://moviebox.ph",
+          "https://123moviesfree.club/wefeed-h5api-bff/subject/search-suggest" to "https://123moviesfree.club",
+          "https://netnaija.film/wefeed-h5api-bff/subject/search-suggest" to "https://netnaija.film",
         )
-      for (url in endpoints) {
+      var needsTokenRetry = false
+      for ((url, origin) in endpoints) {
         val parsed =
           runCatching {
             val req =
@@ -658,16 +730,25 @@ class MovieBoxEngine(
                   payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
                 )
                 .addHeader("User-Agent", MovieBoxCrypto.WEB_USER_AGENT)
-                .addHeader("Referer", "https://123moviesfree.club/")
-                .addHeader("Origin", "https://123moviesfree.club")
+                .addHeader("Referer", "$origin/")
+                .addHeader("Origin", origin)
                 .addHeader("Accept", "application/json")
                 .addHeader("x-request-lang", "en")
                 .addHeader("x-source", "moviebox")
+                .apply {
+                  if (webToken.isNotBlank()) addHeader("Authorization", "Bearer $webToken")
+                }
                 .build()
             client.newCall(req).execute().use { resp ->
-              if (!resp.isSuccessful) emptyList<MovieBoxSuggestion>() to emptyList()
-              else {
-                val json = safeParseJsonObject(resp.body?.string().orEmpty()) ?: return@use null
+              captureWebTokenFromHeader(resp.header("x-user"))
+              val bodyStr = resp.body?.string().orEmpty()
+              if (!resp.isSuccessful) {
+                if ((resp.code == 400 || resp.code == 401) && bodyStr.contains("invalid token", true)) {
+                  needsTokenRetry = true
+                }
+                null
+              } else {
+                val json = safeParseJsonObject(bodyStr) ?: return@use null
                 parseSearchSuggestPayload(json)
               }
             }
@@ -675,6 +756,10 @@ class MovieBoxEngine(
         if (parsed != null && (parsed.first.isNotEmpty() || parsed.second.isNotEmpty())) {
           return@withContext parsed
         }
+      }
+      if (needsTokenRetry && retryAuth) {
+        bootstrapWebToken(force = true)
+        return@withContext searchSuggestFull(cleanQuery, retryAuth = false)
       }
       emptyList<MovieBoxSuggestion>() to emptyList()
     }
@@ -692,19 +777,24 @@ class MovieBoxEngine(
     val movies = mutableListOf<Movie>()
     for (i in 0 until raw.length()) {
       val item = raw.optJSONObject(i) ?: continue
-      val sub = item.optJSONObject("subject") ?: item
+      val sub = item.optJSONObject("subject")
       val title =
-        sub.optString("title").ifBlank {
-          item.optString("word").ifBlank { item.optString("title") }
-        }
-      val sid = sub.optString("subjectId").ifBlank { item.optString("subjectId") }
-      val slug = sub.optString("detailPath").ifBlank { item.optString("detailPath") }
-      if (title.isNotBlank() && sid.isNotBlank()) {
+        sub?.optString("title")?.takeIf { it.isNotBlank() }
+          ?: item.optString("word").ifBlank { item.optString("title") }
+      val sid = sub?.optString("subjectId")?.takeIf { it.isNotBlank() }
+        ?: item.optString("subjectId")
+      val slug = sub?.optString("detailPath")?.takeIf { it.isNotBlank() }
+        ?: item.optString("detailPath")
+      if (title.isNotBlank()) {
         suggestions.add(MovieBoxSuggestion(title = title, slug = slug, subjectId = sid))
       }
-      parseSubjectToMovie(sub)?.let { movies.add(it) }
+      if (sub != null) {
+        parseSubjectToMovie(sub)?.let { movies.add(it) }
+      } else {
+        parseSubjectToMovie(item)?.let { movies.add(it) }
+      }
     }
-    return suggestions.distinctBy { it.subjectId } to movies.distinctBy { it.id }
+    return suggestions.distinctBy { "${it.subjectId}_${it.title.lowercase()}" } to movies.distinctBy { it.id }
   }
 
   suspend fun getDetails(subjectId: String, detailPathOverride: String? = null): MovieBoxRichDetail {
@@ -796,8 +886,95 @@ class MovieBoxEngine(
           }.getOrNull()
         if (parsed != null) return@withContext parsed
       }
+      val htmlDetail =
+        runCatching { fetchDetailsFromHtml(subjectId = subjectId, detailPath = slug) }.getOrNull()
+      if (htmlDetail != null) return@withContext htmlDetail
       throw IllegalStateException("Title unavailable")
     }
+  }
+
+  private fun fetchDetailsFromHtml(subjectId: String, detailPath: String): MovieBoxRichDetail? {
+    val encodedSlug = URLEncoder.encode(detailPath, "UTF-8")
+    for (domain in STREAM_WEB_DOMAINS) {
+      val parsed =
+        runCatching {
+          val url = "$domain/movies/$encodedSlug?id=$subjectId&type=/movie/detail&lang=en"
+          val req =
+            Request.Builder()
+              .url(url)
+              .get()
+              .addHeader("User-Agent", MovieBoxCrypto.WEB_USER_AGENT)
+              .addHeader("Referer", "$domain/")
+              .addHeader("Accept", "text/html,application/xhtml+xml")
+              .build()
+          client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            val html = resp.body?.string().orEmpty()
+            if (html.length < 200) return@use null
+            parseSeasonsFromHtml(html, subjectId, detailPath)
+          }
+        }.getOrNull()
+      if (parsed != null) return parsed
+    }
+    return null
+  }
+
+  internal fun parseSeasonsFromHtml(
+    html: String,
+    subjectId: String,
+    detailPath: String,
+  ): MovieBoxRichDetail? {
+    val seasonMatches =
+      Regex("\"se\"\\s*:\\s*(\\d+)[^{}]*?\"maxEp\"\\s*:\\s*(\\d+)")
+        .findAll(html)
+        .mapNotNull { m ->
+          val se = m.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+          val maxEp = m.groupValues[2].toIntOrNull() ?: return@mapNotNull null
+          if (se in 1..40 && maxEp in 1..2000) se to maxEp else null
+        }
+        .toList()
+        .groupBy { it.first }
+        .map { (se, pairs) ->
+          MovieBoxSeason(season = se, episodeCount = pairs.maxOf { it.second })
+        }
+        .sortedBy { it.season }
+
+    if (seasonMatches.isEmpty()) return null
+    val cleanTitle =
+      detailPath
+        .substringBeforeLast('-')
+        .replace('-', ' ')
+        .split(' ')
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
+        .ifBlank { "Series" }
+    val stubMovie =
+      com.example.data.model.Movie(
+        id = "mbox_$subjectId",
+        trackId = subjectId.toLongOrNull() ?: 0L,
+        title = cleanTitle,
+        director = "Decan",
+        genre = "Series",
+        releaseYear = "",
+        releaseDateLabel = "",
+        posterUrl = "",
+        backdropUrl = "",
+        previewUrl = null,
+        synopsis = "",
+        runtimeMinutes = 0,
+        contentRating = "TV",
+        subjectId = subjectId,
+        detailPath = detailPath,
+        mediaType = "Series",
+        sourceProvider = "Decan",
+      )
+    return MovieBoxRichDetail(
+      movie = stubMovie,
+      subjectId = subjectId,
+      detailPath = detailPath,
+      dubs = emptyList(),
+      seasons = seasonMatches,
+    )
   }
 
   internal fun parseWebDetailJson(
@@ -887,6 +1064,7 @@ class MovieBoxEngine(
     season: Int = 0,
     episode: Int = 0,
     detailPath: String? = null,
+    titleHint: String? = null,
   ): List<MovieBoxStream> = coroutineScope {
     val knownDetailPath =
       detailPath?.takeIf { it.isNotBlank() }?.also { detailPathCache[subjectId] = it }
@@ -894,11 +1072,21 @@ class MovieBoxEngine(
 
     val detailPathDeferred =
       if (!knownDetailPath.isNullOrBlank()) null
-      else async { runCatching { getDetails(subjectId).detailPath }.getOrDefault("") }
+      else async {
+        val fromDetail = runCatching { getDetails(subjectId).detailPath }.getOrDefault("")
+        if (fromDetail.isNotBlank()) return@async fromDetail
+        val hint = titleHint?.trim().orEmpty()
+        if (hint.isNotBlank()) {
+          val matches = runCatching { search(hint, page = 1, perPage = 8) }.getOrDefault(emptyList())
+          val best =
+            matches.firstOrNull { it.subjectId == subjectId && !it.detailPath.isNullOrBlank() }
+              ?: matches.firstOrNull { !it.detailPath.isNullOrBlank() && it.title.equals(hint, true) }
+          return@async best?.detailPath.orEmpty()
+        }
+        ""
+      }
 
-    val tokenDeferred =
-      if (isNativeTemporarilyBlocked()) null
-      else async { runCatching { bootstrapToken() }.getOrDefault("") }
+    val tokenDeferred = async { runCatching { bootstrapWebToken(force = false) }.getOrDefault("") }
 
     val nativeDeferred = async {
       if (isNativeTemporarilyBlocked()) return@async emptyList()
@@ -916,40 +1104,59 @@ class MovieBoxEngine(
     val webDeferred = async {
       val resolvedDetailPath = knownDetailPath ?: detailPathDeferred?.await().orEmpty()
       if (resolvedDetailPath.isBlank()) {
-        logApiFailure("web/play", 0, "missing detailPath for subjectId=$subjectId")
+        logApiFailure("web/download", 0, "missing detailPath for subjectId=$subjectId")
         return@async emptyList()
       }
       detailPathCache[subjectId] = resolvedDetailPath
-      val token = tokenDeferred?.await().orEmpty()
+      val webToken = tokenDeferred.await()
       val encodedDetailPath = URLEncoder.encode(resolvedDetailPath, "UTF-8")
       val accumulated = mutableListOf<MovieBoxStream>()
 
-      for (wave in WORKING_WEB_DOMAINS.chunked(3)) {
-        val waveResults =
-          wave.map { domain ->
-            async(Dispatchers.IO) {
-              queryWebStreamsFromDomain(
-                domain = domain,
-                subjectId = subjectId,
-                season = season,
-                episode = episode,
-                resolvedDetailPath = resolvedDetailPath,
-                encodedDetailPath = encodedDetailPath,
-                token = token,
-              )
-            }
+      // Verified live working endpoint: /wefeed-h5api-bff/subject/download returns signed direct MP4s + captions
+      for (domain in STREAM_WEB_DOMAINS) {
+        val (hasDirect, items) =
+          withContext(Dispatchers.IO) {
+            queryWebDownloadsFromDomain(
+              domain = domain,
+              subjectId = subjectId,
+              season = season,
+              episode = episode,
+              resolvedDetailPath = resolvedDetailPath,
+              encodedDetailPath = encodedDetailPath,
+              webToken = webToken,
+            )
           }
-        var foundDirectInWave = false
-        for (def in waveResults) {
-          val (hasDirect, items) = def.await()
-          if (items.isNotEmpty()) {
-            accumulated.addAll(items)
-          }
-          if (hasDirect) {
-            foundDirectInWave = true
-          }
+        if (items.isNotEmpty()) {
+          accumulated.addAll(items)
         }
-        if (foundDirectInWave) break
+        if (hasDirect) break
+      }
+
+      // Secondary fallback to legacy /subject/play in case upstream re-enables it
+      if (accumulated.none { it.isPlayableDirect }) {
+        for (wave in WORKING_WEB_DOMAINS.chunked(3)) {
+          val waveResults =
+            wave.map { domain ->
+              async(Dispatchers.IO) {
+                queryWebStreamsFromDomain(
+                  domain = domain,
+                  subjectId = subjectId,
+                  season = season,
+                  episode = episode,
+                  resolvedDetailPath = resolvedDetailPath,
+                  encodedDetailPath = encodedDetailPath,
+                  token = webToken,
+                )
+              }
+            }
+          var foundDirectInWave = false
+          for (def in waveResults) {
+            val (hasDirect, items) = def.await()
+            if (items.isNotEmpty()) accumulated.addAll(items)
+            if (hasDirect) foundDirectInWave = true
+          }
+          if (foundDirectInWave) break
+        }
       }
       accumulated
     }
@@ -958,6 +1165,135 @@ class MovieBoxEngine(
     (webDeferred.await() + nativeDeferred.await())
       .filter { seenUrls.add(it.url) }
       .sortedWith(compareByDescending<MovieBoxStream> { it.isPlayableDirect }.thenByDescending { it.qualityValue })
+  }
+
+  private fun queryWebDownloadsFromDomain(
+    domain: String,
+    subjectId: String,
+    season: Int,
+    episode: Int,
+    resolvedDetailPath: String,
+    encodedDetailPath: String,
+    webToken: String,
+  ): Pair<Boolean, List<MovieBoxStream>> {
+    val url =
+      "$domain/wefeed-h5api-bff/subject/download?" +
+        "subjectId=$subjectId&se=$season&ep=$episode&detailPath=$encodedDetailPath"
+    val referer =
+      "$domain/movies/$resolvedDetailPath?id=$subjectId&type=/movie/detail&detailSe=&detailEp=&lang=en"
+    val req =
+      Request.Builder()
+        .url(url)
+        .get()
+        .addHeader("User-Agent", MovieBoxCrypto.WEB_USER_AGENT)
+        .addHeader("Referer", referer)
+        .addHeader("Accept", "application/json")
+        .addHeader("x-client-info", """{"timezone":"UTC"}""")
+        .addHeader("x-request-lang", "en")
+        .apply { if (webToken.isNotBlank()) addHeader("Authorization", "Bearer $webToken") }
+        .build()
+
+    return runCatching {
+      client.newCall(req).execute().use { resp ->
+        captureWebTokenFromHeader(resp.header("x-user"))
+        if (!resp.isSuccessful) {
+          logApiFailure("web/download", resp.code, domain)
+          return@use false to emptyList()
+        }
+        val body = resp.body?.string().orEmpty()
+        val root = safeParseJsonObject(body) ?: run {
+          logApiFailure("web/download", resp.code, "$domain non-JSON")
+          return@use false to emptyList()
+        }
+        parseWebDownloadsJson(domain, root, subjectId, season, episode)
+      }
+    }.getOrElse { err ->
+      logApiFailure("web/download", 0, "$domain ${err::class.java.simpleName}")
+      false to emptyList()
+    }
+  }
+
+  internal fun parseWebDownloadsJson(
+    domain: String,
+    root: JSONObject,
+    subjectId: String,
+    season: Int,
+    episode: Int,
+  ): Pair<Boolean, List<MovieBoxStream>> {
+    val data = root.optJSONObject("data") ?: return false to emptyList()
+    val rawDownloads = data.optJSONArray("downloads") ?: JSONArray()
+    val rawCaptions = data.optJSONArray("captions") ?: JSONArray()
+
+    // Cache embedded subtitles from /subject/download so caption loading is instantaneous
+    if (rawCaptions.length() > 0) {
+      val parsedSubs = mutableListOf<MovieBoxSubtitle>()
+      val seenSubUrls = HashSet<String>()
+      for (i in 0 until rawCaptions.length()) {
+        val c = rawCaptions.optJSONObject(i) ?: continue
+        val subUrl = c.optString("url")
+        if (subUrl.isNotBlank() && seenSubUrls.add(subUrl)) {
+          parsedSubs.add(
+            MovieBoxSubtitle(
+              id = c.optString("id"),
+              language =
+                c.optString("lanName").ifBlank {
+                  c.optString("language").ifBlank { "English" }
+                },
+              code = c.optString("lan"),
+              url = subUrl,
+              sizeBytes = c.optLong("size", 0L).takeIf { it > 0L },
+            )
+          )
+        }
+      }
+      if (parsedSubs.isNotEmpty()) {
+        captionsCache["${subjectId}_${season}_${episode}"] = parsedSubs
+      }
+    }
+
+    if (rawDownloads.length() == 0) return false to emptyList()
+
+    val streamHeaders =
+      mapOf(
+        "User-Agent" to MovieBoxCrypto.WEB_USER_AGENT,
+        "Referer" to "$domain/",
+        "Origin" to domain,
+      )
+    val foundList = mutableListOf<MovieBoxStream>()
+    for (i in 0 until rawDownloads.length()) {
+      val dl = rawDownloads.optJSONObject(i) ?: continue
+      val vipLocked = dl.optBoolean("vipLocked", false)
+      val url = dl.optString("url").trim()
+      if (vipLocked || url.isBlank()) continue
+      val stId = dl.optString("id")
+      if (stId.isNotBlank()) {
+        streamIdCache.putIfAbsent("${subjectId}_${season}_${episode}", stId)
+      }
+      val resolutionInt = dl.optInt("resolution", 0)
+      val resStr = if (resolutionInt > 0) "${resolutionInt}p" else dl.optString("resolutions", "Default")
+      val qualityVal = if (resolutionInt > 0) resolutionInt else parseQualityValue(resStr)
+      val sizeBytes = dl.optLong("size", 0L)
+      val sizeMb =
+        if (sizeBytes > 0L) ((sizeBytes / (1024.0 * 1024.0)) * 10.0).roundToInt() / 10.0
+        else 0.0
+      val fmt = dl.optString("format", "MP4").ifBlank { "MP4" }
+      foundList.add(
+        MovieBoxStream(
+          source = "Direct HD Stream",
+          format = fmt,
+          quality = if (qualityVal > 0) "${qualityVal}p" else resStr,
+          qualityValue = qualityVal,
+          resolutionTag = resStr,
+          url = url,
+          sizeMb = sizeMb,
+          codec = dl.optString("codecName").takeIf { it.isNotBlank() },
+          durationSec = dl.optLong("duration", 0L).takeIf { it > 0L },
+          cookie = dl.optString("signCookie").takeIf { it.isNotBlank() },
+          headers = streamHeaders,
+        )
+      )
+    }
+    return foundList.isNotEmpty() to foundList
   }
 
   internal fun parseNativeStreamsJson(
@@ -1186,6 +1522,11 @@ class MovieBoxEngine(
       }
     }
 
+    // Check embedded captions already captured by /subject/download first
+    captionsCache["${subjectId}_${season}_${episode}"]?.let { cachedSubs ->
+      if (cachedSubs.isNotEmpty()) return@coroutineScope cachedSubs
+    }
+
     fun addSub(item: JSONObject) {
       val url = item.optString("url")
       if (url.isNotBlank() && seenUrls.add(url)) {
@@ -1306,7 +1647,8 @@ class MovieBoxEngine(
   ): Movie? {
     val subjectId = sub.optString("subjectId").trim()
     val title = sub.optString("title").trim()
-    if (subjectId.isBlank() || title.isBlank()) return null
+    if (subjectId.isBlank() || subjectId == "0" || !subjectId.all(Char::isDigit) || title.isBlank()) return null
+    if (title.contains("Premium for Free", ignoreCase = true) || title.contains("Get 7 Days", ignoreCase = true)) return null
 
     val subjectType = sub.optInt("subjectType", if (defaultIsSeries) 2 else 1)
     val rawGenre = sub.optString("genre").trim()
@@ -1426,6 +1768,15 @@ class MovieBoxEngine(
     private val WORKING_WEB_DOMAINS =
       listOf(
         "https://123moviesfree.club",
+        "https://netnaija.film",
+        "https://movieboxhd.net",
+      )
+
+    // Verified live HTTP 200 hosts for /wefeed-h5api-bff/subject/download
+    private val STREAM_WEB_DOMAINS =
+      listOf(
+        "https://123moviesfree.club",
+        "https://h5-api.aoneroom.com",
         "https://netnaija.film",
         "https://movieboxhd.net",
       )

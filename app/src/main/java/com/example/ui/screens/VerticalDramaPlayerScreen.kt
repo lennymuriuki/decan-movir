@@ -429,7 +429,13 @@ fun VerticalDramaPlayerScreen(
     playerError = null
 
     val streamsDef = scope.async {
-      catalogRepository.getStreams(sid, ep.season, ep.episode, currentM?.detailPath)
+      catalogRepository.getStreams(
+        sid,
+        ep.season,
+        ep.episode,
+        currentM?.detailPath,
+        titleHint = currentM?.title,
+      )
     }
     val subsDef = scope.async {
       catalogRepository.getSubtitles(sid, ep.season, ep.episode, detailPath = currentM?.detailPath)

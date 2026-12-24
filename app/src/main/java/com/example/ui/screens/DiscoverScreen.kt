@@ -953,6 +953,38 @@ fun DiscoverScreen(
               }
             }
 
+            val seedAnchor =
+              continueWatching.firstOrNull()?.let { cw ->
+                uiState.allMovies.firstOrNull { it.id == cw.movieId }
+              }
+                ?: savedLibraryMap.values.firstOrNull()?.let { saved ->
+                  uiState.allMovies.firstOrNull { it.id == saved.movieId || it.title.equals(saved.title, true) }
+                }
+            if (seedAnchor != null) {
+              val primaryGenre = seedAnchor.genre.split(",", "/").firstOrNull()?.trim().orEmpty()
+              val becauseMatches =
+                if (primaryGenre.isBlank()) emptyList()
+                else
+                  uiState.allMovies
+                    .filter { it.id != seedAnchor.id && it.genre.contains(primaryGenre, ignoreCase = true) }
+                    .take(14)
+              if (becauseMatches.isNotEmpty()) {
+                item(key = "because_${seedAnchor.id}") {
+                  DiscoverHorizontalSection(
+                    title = "Because you watched ${seedAnchor.title}",
+                    subtitle = "More $primaryGenre titles picked for you",
+                    movies = becauseMatches,
+                    keyPrefix = "because_${seedAnchor.id}",
+                    showRankBadge = false,
+                    reducedMotion = reducedMotion,
+                    savedLibraryMap = savedLibraryMap,
+                    onOpenMovie = onOpenMovie,
+                    onToggleWatchlist = onToggleWatchlist,
+                  )
+                }
+              }
+            }
+
             if (uiState.recommendations.isNotEmpty()) {
               item {
                 DiscoverHorizontalSection(

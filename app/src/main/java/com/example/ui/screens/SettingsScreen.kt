@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
@@ -132,6 +133,8 @@ fun SettingsScreen(
   onSetEnableTrendingNotifications: (Boolean) -> Unit,
   onSendTestNotification: () -> Unit,
   onNotify: (String) -> Unit,
+  isAdmin: Boolean = false,
+  onOpenAdminConsole: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -274,6 +277,46 @@ fun SettingsScreen(
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+      }
+    }
+
+    if (isAdmin) {
+      item {
+        Card(
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+          shape = MaterialTheme.shapes.large,
+          modifier = Modifier.fillMaxWidth().testTag("settings_admin_console_card"),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.AdminPanelSettings,
+              contentDescription = "Admin Console",
+              tint = MintEmerald,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "Admin Console",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = "Stream health, catalog overrides, moderation & 60 MB cap",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            FilledTonalButton(
+              onClick = onOpenAdminConsole,
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("open_admin_console_button"),
+            ) {
+              Text("Open")
+            }
+          }
+        }
       }
     }
 
@@ -511,16 +554,17 @@ fun SettingsScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(1080, 720, 480).forEach { res ->
+            listOf(0 to "Auto", 1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p").forEach { (res, label) ->
               FilterChip(
                 selected = appSettings.preferredQuality == res,
                 onClick = { onSetPreferredQuality(res) },
-                label = { Text("${res}p") },
+                label = { Text(label) },
                 colors =
                   FilterChipDefaults.filterChipColors(
                     selectedContainerColor = MaterialTheme.colorScheme.primary,
                     selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                   ),
+                modifier = Modifier.testTag("quality_chip_$res"),
               )
             }
           }

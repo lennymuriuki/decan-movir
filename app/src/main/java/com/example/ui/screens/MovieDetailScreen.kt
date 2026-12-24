@@ -76,11 +76,21 @@ import com.example.data.remote.moviebox.MovieBoxDub
 import com.example.data.remote.moviebox.MovieBoxSeason
 import com.example.data.remote.moviebox.MovieBoxStream
 import com.example.data.remote.moviebox.MovieBoxSubtitle
+import com.example.data.admin.AdminRepository
+import com.example.data.admin.MovieReview
+import com.example.data.remote.TmdbCastMember
+import com.example.data.remote.TmdbWatchAvailability
 import com.example.ui.components.BatchDownloadSheet
+import com.example.ui.components.CastAndCrewStrip
 import com.example.ui.components.EpisodeNumberGrid
 import com.example.ui.components.MetadataChip
 import com.example.ui.components.MoviePosterCard
 import com.example.ui.components.MoviePosterImage
+import com.example.ui.components.RatingsAndReviewsSection
+import com.example.ui.components.WhereToWatchSection
+import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
@@ -124,10 +134,20 @@ fun MovieDetailScreen(
   var subtitles by remember(movieId) { mutableStateOf<List<MovieBoxSubtitle>>(emptyList()) }
   var recommendations by remember(movieId) { mutableStateOf<List<Movie>>(emptyList()) }
   var showBatchSheet by remember(movieId) { mutableStateOf(false) }
+  var castMembers by remember(movieId) { mutableStateOf<List<TmdbCastMember>>(emptyList()) }
+  var watchAvailability by remember(movieId) { mutableStateOf<TmdbWatchAvailability?>(null) }
+  var reviews by remember(movieId) { mutableStateOf<List<MovieReview>>(emptyList()) }
+  val adminRepo = remember(context) { AdminRepository(context) }
+  val currentFirebaseUser =
+    remember(context) {
+      if (FirebaseApp.getApps(context).isNotEmpty()) Firebase.auth.currentUser else null
+    }
 
   suspend fun loadStreamsAndSubs(subjectId: String, se: Int, ep: Int, detailPath: String?) {
     if (subjectId.isBlank()) return
-    val streamsDeferred = scope.async { catalogRepository.getStreams(subjectId, se, ep, detailPath) }
+    val streamsDeferred = scope.async {
+      catalogRepository.getStreams(subjectId, se, ep, detailPath, titleHint = movie?.title)
+    }
     val subsDeferred = scope.async {
       catalogRepository.getSubtitles(subjectId, se, ep, detailPath = detailPath)
     }
@@ -197,6 +217,19 @@ fun MovieDetailScreen(
         }
       }
       recommendations = recDeferred.await().filter { it.id != movieId }
+    }
+    val enriched = movie
+    if (enriched != null) {
+      val tmdbDef = scope.async { catalogRepository.getTmdbRichDetail(enriched, region = "KE") }
+      val revDef = scope.async { adminRepo.loadReviewsForMovie(enriched.id) }
+      tmdbDef.await()?.let { td ->
+        castMembers = td.cast
+        watchAvailability = td.watchAvailability
+        if (recommendations.isEmpty() && td.recommendations.isNotEmpty()) {
+          recommendations = td.recommendations.filter { it.id != movieId }
+        }
+      }
+      reviews = revDef.await()
     }
     isEnriching = false
   }
@@ -586,6 +619,48 @@ fun MovieDetailScreen(
         }
       }
 
+      CastAndCrewStrip(cast = castMembers)
+
+      WhereToWatchSection(availability = watchAvailability)
+
+      RatingsAndReviewsSection(
+        reviews = reviews,
+        isSignedIn = currentFirebaseUser != null,
+        onSubmitReview = { rating, text ->
+          val user = currentFirebaseUser ?: return@RatingsAndReviewsSection
+          scope.launch {
+            adminRepo
+              .submitReview(
+                userId = user.uid,
+                userName = user.displayName ?: user.email?.substringBefore("@") ?: "Viewer",
+                movie = activeMovie,
+                rating = rating,
+                reviewText = text,
+              )
+              .onSuccess {
+                onNotify("Review published!")
+                reviews = adminRepo.loadReviewsForMovie(activeMovie.id)
+              }
+              .onFailure { err -> onNotify(err.localizedMessage ?: "Failed to submit review") }
+          }
+        },
+        onReportBrokenLink = { reason ->
+          val user = currentFirebaseUser ?: return@RatingsAndReviewsSection
+          scope.launch {
+            adminRepo
+              .submitStreamReport(
+                reporterUid = user.uid,
+                movie = activeMovie,
+                season = selectedSeason,
+                episode = selectedEpisode,
+                reason = reason,
+              )
+              .onSuccess { onNotify("Broken stream reported. Thank you!") }
+              .onFailure { err -> onNotify(err.localizedMessage ?: "Failed to send report") }
+          }
+        },
+      )
+
       if (recommendations.isNotEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
           Text(
@@ -593,15 +668,24 @@ fun MovieDetailScreen(
             style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onBackground,
           )
-          LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            items(recommendations, key = { it.id }) { rec ->
-              MoviePosterCard(
-                movie = rec,
-                savedEntry = savedLibraryMap[rec.id],
-                onClick = { onOpenMovie(rec) },
-                onToggleWatchlist = { onToggleQuickWatchlist(rec) },
-                modifier = Modifier.width(136.dp),
-              )
+          recommendations.chunked(4).forEach { rowItems ->
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              for (rec in rowItems) {
+                MoviePosterCard(
+                  movie = rec,
+                  savedEntry = savedLibraryMap[rec.id],
+                  onClick = { onOpenMovie(rec) },
+                  onToggleWatchlist = { onToggleQuickWatchlist(rec) },
+                  compact = true,
+                  modifier = Modifier.weight(1f),
+                )
+              }
+              repeat((4 - rowItems.size).coerceAtLeast(0)) {
+                Spacer(modifier = Modifier.weight(1f))
+              }
             }
           }
         }
