@@ -938,9 +938,11 @@ private fun DecanMainShell(
                 }
               DownloadsScreen(
                 storageLocation = appSettings.storageLocation,
+                allowMeteredDownloads = appSettings.allowMeteredDownloads,
                 progressStore = progressStore,
                 navState = offlineNavState,
                 onChangeStorageLocation = settingsRepository::setStorageLocation,
+                onSetAllowMeteredDownloads = settingsRepository::setAllowMeteredDownloads,
                 onPlayLocalFile = { localUri, title ->
                   navController.navigate(buildPlayerRoute(localUri = localUri, localTitle = title))
                 },

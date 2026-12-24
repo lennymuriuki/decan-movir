@@ -143,10 +143,11 @@ fun SettingsScreen(
   val diagnosticEntries by AppCrashLogStore.entries.collectAsStateWithLifecycle()
   var showDiagnosticsDialog by remember { mutableStateOf(false) }
   var cacheSizeRefreshTick by remember { mutableLongStateOf(0L) }
-  val measuredCacheBytes =
+  val cacheBreakdown =
     remember(cacheSizeRefreshTick, appSettings.cacheBudgetMb) {
-      MediaResourceCacheManager.measureCacheSizeBytes(context)
+      MediaResourceCacheManager.measureCacheBreakdown(context)
     }
+  val measuredCacheBytes = cacheBreakdown.totalCacheBytes
 
   var hasNotifPerm by remember {
     mutableStateOf(DecanNotificationManager.hasPostPermission(context))
@@ -602,10 +603,11 @@ fun SettingsScreen(
             onCheckedChange = onSetAutoLoadSubtitles,
           )
           SettingToggleRow(
-            title = "Allow Metered / Mobile Downloads",
-            subtitle = "Permit batch video & subtitle downloads over cellular data",
-            checked = appSettings.allowMeteredDownloads,
-            onCheckedChange = onSetAllowMeteredDownloads,
+            title = "Wi-Fi Only Downloads",
+            subtitle = "Pause downloads on mobile data and automatically resume on Wi-Fi",
+            checked = !appSettings.allowMeteredDownloads,
+            onCheckedChange = { wifiOnly -> onSetAllowMeteredDownloads(!wifiOnly) },
+            toggleTestTag = "wifi_only_downloads_switch",
           )
           SettingToggleRow(
             title = "Allow Roaming Downloads",
@@ -729,6 +731,50 @@ fun SettingsScreen(
             }
           }
 
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+              text = "Cache Breakdown",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            CacheBreakdownRow(
+              label = "Posters & Artwork",
+              bytes = cacheBreakdown.imageCacheBytes,
+              onClear = {
+                MediaResourceCacheManager.clearImageCache(context)
+                cacheSizeRefreshTick = System.currentTimeMillis()
+                onNotify("Cleared poster & artwork cache")
+              },
+            )
+            CacheBreakdownRow(
+              label = "HTTP Stream Metadata",
+              bytes = cacheBreakdown.httpCacheBytes,
+              onClear = {
+                MediaResourceCacheManager.clearHttpCache(context)
+                cacheSizeRefreshTick = System.currentTimeMillis()
+                onNotify("Cleared HTTP metadata cache")
+              },
+            )
+            CacheBreakdownRow(
+              label = "Catalog Snapshots",
+              bytes = cacheBreakdown.catalogCacheBytes,
+              onClear = {
+                MediaResourceCacheManager.clearCatalogCache(context)
+                cacheSizeRefreshTick = System.currentTimeMillis()
+                onNotify("Cleared catalog snapshot cache")
+              },
+            )
+            CacheBreakdownRow(
+              label = "Partial Temp Downloads",
+              bytes = cacheBreakdown.tempDownloadBytes,
+              onClear = {
+                val removed = MediaResourceCacheManager.clearTempDownloads(context)
+                cacheSizeRefreshTick = System.currentTimeMillis()
+                onNotify(if (removed > 0) "Removed $removed temp download file(s)" else "No temp files to clear")
+              },
+            )
+          }
+
           OutlinedButton(
             onClick = {
               onClearCaches()
@@ -743,7 +789,7 @@ fun SettingsScreen(
               modifier = Modifier.size(18.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Clear Image & Catalog Caches")
+            Text("Clear All Caches")
           }
         }
       }
@@ -1034,5 +1080,44 @@ private fun SettingToggleRow(
       onCheckedChange = onCheckedChange,
       modifier = if (toggleTestTag != null) Modifier.testTag(toggleTestTag) else Modifier,
     )
+  }
+}
+
+@Composable
+private fun CacheBreakdownRow(
+  label: String,
+  bytes: Long,
+  onClear: () -> Unit,
+) {
+  Surface(
+    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    shape = MaterialTheme.shapes.small,
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = label,
+          style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+          text = MediaResourceCacheManager.formatCacheSize(bytes),
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      TextButton(
+        onClick = onClear,
+        enabled = bytes > 0L,
+        modifier = Modifier.minimumInteractiveComponentSize(),
+      ) {
+        Text("Clear", style = MaterialTheme.typography.labelMedium)
+      }
+    }
   }
 }

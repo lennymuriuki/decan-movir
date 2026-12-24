@@ -79,11 +79,13 @@ class AdminAndStreamingRegressionTest {
   }
 
   @Test
-  fun adminAccess_strictlyGatesToVerifiedOwnerEmail() {
+  fun adminAccess_strictlyGatesToVerifiedOwnerEmails() {
     assertTrue(AdminAccess.isAdminEmail("lennymuriuki7@gmail.com", isEmailVerified = true))
     assertTrue(AdminAccess.isAdminEmail("LENNYMURIUKI7@GMAIL.COM", isEmailVerified = true))
+    assertTrue(AdminAccess.isAdminEmail("lennymuriuki4@gmail.com", isEmailVerified = true))
+    assertTrue(AdminAccess.isAdminEmail("LENNYMURIUKI4@GMAIL.COM", isEmailVerified = true))
     assertFalse(AdminAccess.isAdminEmail("lennymuriuki7@gmail.com", isEmailVerified = false))
-    assertFalse(AdminAccess.isAdminEmail("lennymuriuki4@gmail.com", isEmailVerified = true))
+    assertFalse(AdminAccess.isAdminEmail("lennymuriuki4@gmail.com", isEmailVerified = false))
     assertFalse(AdminAccess.isAdminEmail("viewer@example.com", isEmailVerified = true))
     assertFalse(AdminAccess.isAdminEmail(null, isEmailVerified = true))
   }

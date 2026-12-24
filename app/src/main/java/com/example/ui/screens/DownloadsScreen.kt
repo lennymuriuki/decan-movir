@@ -45,6 +45,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -116,10 +118,12 @@ import kotlinx.coroutines.launch
 @Composable
 fun DownloadsScreen(
   storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
+  allowMeteredDownloads: Boolean = true,
   progressStore: PlaybackProgressStore? = null,
   navState: OfflineLibraryNavState = remember { OfflineLibraryNavState() },
   previewTasks: List<DownloadTaskInfo>? = null,
   onChangeStorageLocation: (DownloadStorageLocation) -> Unit = {},
+  onSetAllowMeteredDownloads: (Boolean) -> Unit = {},
   onPlayLocalFile: (localUri: String, title: String) -> Unit = { _, _ -> },
   onPlayDownloadedTask:
     ((task: DownloadTaskInfo, resumePositionMs: Long, seriesKey: String?) -> Unit)? =
@@ -145,6 +149,10 @@ fun DownloadsScreen(
   var pendingStorageLoc by remember { mutableStateOf<DownloadStorageLocation?>(null) }
   var pendingGalleryTask by remember { mutableStateOf<DownloadTaskInfo?>(null) }
   var pendingExportSource by remember { mutableStateOf<Pair<String, String>?>(null) }
+  var pendingBatchExportItems by remember {
+    mutableStateOf<List<MediaExportHelper.BatchExportItem>>(emptyList())
+  }
+  var batchExportStatus by remember { mutableStateOf<String?>(null) }
 
   val exportDocumentLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { destUri ->
@@ -161,6 +169,35 @@ fun DownloadsScreen(
             .onFailure { err ->
               onNotify(err.localizedMessage ?: "Export failed")
             }
+        }
+      }
+    }
+
+  val batchExportFolderLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+      val items = pendingBatchExportItems
+      pendingBatchExportItems = emptyList()
+      if (treeUri != null && items.isNotEmpty()) {
+        scope.launch {
+          batchExportStatus = "Exporting 0/${items.size}…"
+          val summary =
+            MediaExportHelper.exportVideosToTreeUri(context, treeUri, items) { done, total, current ->
+              batchExportStatus =
+                if (done < total) "Exporting ${done + 1}/$total: $current"
+                else null
+            }
+          batchExportStatus = null
+          selectedIds = emptySet()
+          selectedFolderKeys = emptySet()
+          selectionMode = false
+          val sizeLabel = LocalPhoneVideoRepository.formatFileSize(summary.totalBytes)
+          val msg =
+            if (summary.failedCount == 0) {
+              "Exported ${summary.exportedCount} video(s) ($sizeLabel)"
+            } else {
+              "Exported ${summary.exportedCount}, failed ${summary.failedCount} (${summary.firstError.orEmpty()})"
+            }
+          onNotify(msg)
         }
       }
     }
@@ -739,9 +776,34 @@ fun DownloadsScreen(
               }
             }
 
-            // Compact Save Location Selector
+            // Compact Save Location & Wi-Fi Only Selector
             if (navState.selectedTab != OfflineLibraryTab.PHONE_VIDEOS) {
               FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(
+                  selected = !allowMeteredDownloads,
+                  onClick = {
+                    val nextWifiOnly = allowMeteredDownloads
+                    onSetAllowMeteredDownloads(!nextWifiOnly)
+                    onNotify(
+                      if (nextWifiOnly) "Wi-Fi Only enabled for new downloads"
+                      else "Mobile data allowed for downloads"
+                    )
+                  },
+                  leadingIcon = {
+                    Icon(
+                      imageVector = Icons.Filled.Wifi,
+                      contentDescription = null,
+                      modifier = Modifier.size(14.dp),
+                    )
+                  },
+                  label = { Text("Wi-Fi Only", style = MaterialTheme.typography.labelSmall) },
+                  colors =
+                    FilterChipDefaults.filterChipColors(
+                      selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                      selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ),
+                  modifier = Modifier.testTag("downloads_wifi_only_chip"),
+                )
                 DownloadStorageLocation.entries.forEach { loc ->
                   FilterChip(
                     selected = storageLocation == loc,
@@ -764,6 +826,31 @@ fun DownloadsScreen(
                         selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
                       ),
                     modifier = Modifier.testTag("storage_loc_${loc.name}"),
+                  )
+                }
+              }
+            }
+            batchExportStatus?.let { status ->
+              Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth().testTag("batch_export_progress_banner"),
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                  androidx.compose.material3.CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                  )
+                  Text(
+                    text = status,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                   )
                 }
               }
@@ -1677,22 +1764,22 @@ fun DownloadsScreen(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
         modifier = Modifier.fillMaxWidth().testTag("downloads_selection_bar"),
       ) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          Text(
-            text =
-              if (isSeriesListSelected) "$selectedCount series selected"
-              else "$selectedCount file(s) selected",
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurface,
-          )
           Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
           ) {
+            Text(
+              text =
+                if (isSeriesListSelected) "$selectedCount series selected"
+                else "$selectedCount file(s) selected",
+              style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+              color = MaterialTheme.colorScheme.onSurface,
+            )
             TextButton(
               onClick = {
                 if (isSeriesListSelected) {
@@ -1722,6 +1809,52 @@ fun DownloadsScreen(
               Spacer(modifier = Modifier.width(4.dp))
               Text(if (allSelected) "Clear" else "Select All")
             }
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            val exportableItems =
+              if (isSeriesListSelected) {
+                seriesHierarchy
+                  .filter { it.key in selectedFolderKeys }
+                  .flatMap { s ->
+                    s.allEpisodesOrdered
+                      .map { it.task }
+                      .filter { it.isCompleted && it.isVideo && !it.localUri.isNullOrBlank() }
+                  }
+              } else {
+                tasks.filter {
+                  it.id in selectedIds && it.isCompleted && it.isVideo && !it.localUri.isNullOrBlank()
+                }
+              }
+            FilledTonalButton(
+              enabled = exportableItems.isNotEmpty() && batchExportStatus == null,
+              onClick = {
+                pendingBatchExportItems =
+                  exportableItems.map { task ->
+                    MediaExportHelper.BatchExportItem(
+                      sourceUriString = task.localUri.orEmpty(),
+                      title = task.cleanDisplayTitle + (task.episodeCode?.let { " $it" }.orEmpty()),
+                      mimeType = task.mimeType,
+                    )
+                  }
+                batchExportFolderLauncher.launch(null)
+              },
+              modifier =
+                Modifier.weight(1f)
+                  .minimumInteractiveComponentSize()
+                  .testTag("downloads_export_selected_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.UploadFile,
+                contentDescription = "Batch export selected videos",
+                modifier = Modifier.size(16.dp),
+              )
+              Spacer(modifier = Modifier.width(4.dp))
+              Text("Export (${exportableItems.size})")
+            }
             FilledTonalButton(
               enabled = selectedCount > 0,
               onClick = {
@@ -1745,7 +1878,8 @@ fun DownloadsScreen(
                   contentColor = MaterialTheme.colorScheme.onErrorContainer,
                 ),
               modifier =
-                Modifier.minimumInteractiveComponentSize()
+                Modifier.weight(1f)
+                  .minimumInteractiveComponentSize()
                   .testTag("downloads_delete_selected_button"),
             ) {
               Icon(

@@ -9,6 +9,8 @@ import android.media.AudioManager
 import android.net.Uri
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -259,6 +261,47 @@ fun MediaPlayerScreen(
   var playbackSpeed by remember { mutableFloatStateOf(appSettings.defaultPlaybackSpeed) }
   var showSettingsSheet by remember { mutableStateOf(false) }
   var showSubtitleSheet by remember { mutableStateOf(false) }
+  val localSubtitlePickerLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      if (uri == null) return@rememberLauncherForActivityResult
+      scope.launch {
+        runCatching {
+          val rawText =
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+              context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.orEmpty()
+          val cues = SrtParser.parse(rawText)
+          require(cues.isNotEmpty()) { "No valid SRT/VTT subtitle cues found in file." }
+          val displayName =
+            runCatching {
+              context.contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+              )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            }.getOrNull()?.substringBeforeLast('.')?.take(28)?.ifBlank { "Local Sub" } ?: "Local Sub"
+          val uriStr = uri.toString()
+          val ext = uriStr.substringAfterLast('.', "srt").lowercase().takeIf { it == "vtt" || it == "srt" } ?: "srt"
+          val subItem =
+            MovieBoxSubtitle(
+              id = "local_picked_${System.nanoTime()}",
+              language = "$displayName (Local)",
+              code = ext,
+              url = uriStr,
+            )
+          offlineSubTracks = offlineSubTracks + (uriStr to cues)
+          subtitles = listOf(subItem) + subtitles.filterNot { it.url == uriStr }
+          activeSubtitle = subItem
+          subtitleCues = cues
+          showSubtitleSheet = false
+          onNotify("Loaded $displayName (${cues.size} lines)")
+        }.onFailure { err ->
+          onNotify(err.localizedMessage ?: "Could not load subtitle file")
+        }
+      }
+    }
   var showBatchDownloadSheet by remember { mutableStateOf(false) }
 
   // Volume & brightness state
@@ -1015,12 +1058,18 @@ fun MediaPlayerScreen(
               streams.firstOrNull { it.isPlayableDirect && it.url !in updatedFailed }
                 ?: streams.firstOrNull { it.url !in updatedFailed }
             if (nextCandidate != null) {
+              val is429 = info.userMessage.contains("429") || error.message?.contains("429") == true
+              onNotify(
+                if (is429) "Rate-limited — switching to backup stream (${nextCandidate.quality})"
+                else "Switching to backup stream (${nextCandidate.quality})"
+              )
               activeStream = nextCandidate
               return
             }
             val sid = movie?.subjectId.orEmpty()
             if (!didForceRefreshStreams && sid.isNotBlank()) {
               didForceRefreshStreams = true
+              onNotify("Refreshing stream links…")
               scope.launch {
                 resolveEpisodeOrMovieStreams(
                   sid = sid,
@@ -1051,17 +1100,60 @@ fun MediaPlayerScreen(
 
   LaunchedEffect(exoPlayer, isPlaying) {
     var tickCount = 0
+    var stallTicks = 0
     while (true) {
       val player = exoPlayer
       if (player != null) {
         bufferedFraction = (player.bufferedPercentage / 100f).coerceIn(0f, 1f)
         if (player.isPlaying) {
+          stallTicks = 0
           currentPositionMs = player.currentPosition.coerceAtLeast(0L)
           if (durationMs <= 0L) durationMs = player.duration.coerceAtLeast(0L)
           tickCount++
           if (tickCount % 12 == 0 && currentPositionMs >= 2_000L) {
             persistWatchProgress(currentPositionMs, durationMs)
           }
+        } else if (
+          activeLocalPlayUri.isNullOrBlank() &&
+            player.playWhenReady &&
+            player.playbackState == Player.STATE_BUFFERING &&
+            playerError == null
+        ) {
+          stallTicks++
+          // Auto-switch backup host/stream after ~10s of continuous buffering stall
+          if (stallTicks >= 40) {
+            stallTicks = 0
+            val failingUrl = activeStream?.url
+            if (!failingUrl.isNullOrBlank()) {
+              val updatedFailed = failedStreamUrls + failingUrl
+              failedStreamUrls = updatedFailed
+              val backup =
+                streams.firstOrNull { it.isPlayableDirect && it.url !in updatedFailed }
+                  ?: streams.firstOrNull { it.url !in updatedFailed }
+              if (backup != null) {
+                if (currentPositionMs > 2_000L) pendingSeekMs = currentPositionMs
+                onNotify("Stream stalled — switching to ${backup.quality} backup…")
+                activeStream = backup
+              } else {
+                val sid = movie?.subjectId.orEmpty()
+                if (!didForceRefreshStreams && sid.isNotBlank()) {
+                  didForceRefreshStreams = true
+                  onNotify("Stream stalled — refreshing server links…")
+                  scope.launch {
+                    resolveEpisodeOrMovieStreams(
+                      sid = sid,
+                      se = selectedSeason,
+                      ep = selectedEpisode,
+                      detailPath = movie?.detailPath,
+                      forceRefresh = true,
+                    )
+                  }
+                }
+              }
+            }
+          }
+        } else {
+          stallTicks = 0
         }
       }
       delay(250L)
@@ -1469,8 +1561,8 @@ fun MediaPlayerScreen(
           Modifier.fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .windowInsetsPadding(WindowInsets.navigationBars),
-        contentPadding = PaddingValues(18.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         item {
           var showInfoExpanded by remember(activeMovieId) { mutableStateOf(false) }
@@ -1934,6 +2026,11 @@ fun MediaPlayerScreen(
       onFontScaleChange = onSetSubtitleFontScale,
       onTextColorChange = onSetSubtitleTextColorArgb,
       onBgOpacityChange = onSetSubtitleBgOpacity,
+      onPickLocalSubtitleFile = {
+        localSubtitlePickerLauncher.launch(
+          arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*")
+        )
+      },
     )
   }
 

@@ -144,11 +144,74 @@ object MediaResourceCacheManager {
     }
   }
 
-  fun measureCacheSizeBytes(context: Context): Long {
+  data class CacheBreakdown(
+    val imageCacheBytes: Long,
+    val httpCacheBytes: Long,
+    val catalogCacheBytes: Long,
+    val tempDownloadBytes: Long,
+  ) {
+    val totalCacheBytes: Long
+      get() = imageCacheBytes + httpCacheBytes + catalogCacheBytes + tempDownloadBytes
+  }
+
+  fun measureCacheBreakdown(context: Context): CacheBreakdown {
     val appCtx = context.applicationContext
-    val mediaDir = File(appCtx.cacheDir, "decan_media_cache")
+    val mediaRoot = File(appCtx.cacheDir, "decan_media_cache")
+    val imageDir = File(mediaRoot, "image_cache")
+    val httpDir = File(mediaRoot, "http_cache")
     val catalogDir = File(appCtx.cacheDir, "decan_catalog_cache")
-    return directorySizeBytes(mediaDir) + directorySizeBytes(catalogDir)
+    val tempDlDir = File(appCtx.filesDir, "work_downloads_tmp")
+    return CacheBreakdown(
+      imageCacheBytes = directorySizeBytes(imageDir),
+      httpCacheBytes = directorySizeBytes(httpDir),
+      catalogCacheBytes = directorySizeBytes(catalogDir),
+      tempDownloadBytes = directorySizeBytes(tempDlDir),
+    )
+  }
+
+  fun measureCacheSizeBytes(context: Context): Long {
+    val breakdown = measureCacheBreakdown(context)
+    return breakdown.imageCacheBytes + breakdown.httpCacheBytes + breakdown.catalogCacheBytes
+  }
+
+  fun clearImageCache(context: Context) {
+    val appCtx = context.applicationContext
+    synchronized(this) {
+      runCatching {
+        sharedImageLoader?.memoryCache?.clear()
+        sharedImageLoader?.diskCache?.clear()
+      }
+      sharedImageLoader = null
+    }
+    runCatching { File(File(appCtx.cacheDir, "decan_media_cache"), "image_cache").deleteRecursively() }
+    installCoilImageLoader(appCtx, configuredBudgetMb, forceReinstall = true)
+  }
+
+  fun clearHttpCache(context: Context) {
+    val appCtx = context.applicationContext
+    synchronized(this) {
+      runCatching { activeHttpCache?.close() }
+      activeHttpCache = null
+      sharedImageLoader = null
+    }
+    runCatching { File(File(appCtx.cacheDir, "decan_media_cache"), "http_cache").deleteRecursively() }
+    installCoilImageLoader(appCtx, configuredBudgetMb, forceReinstall = true)
+  }
+
+  fun clearCatalogCache(context: Context) {
+    val appCtx = context.applicationContext
+    runCatching { File(appCtx.cacheDir, "decan_catalog_cache").deleteRecursively() }
+  }
+
+  fun clearTempDownloads(context: Context): Int {
+    val appCtx = context.applicationContext
+    val tmpDir = File(appCtx.filesDir, "work_downloads_tmp")
+    if (!tmpDir.exists()) return 0
+    var removed = 0
+    tmpDir.listFiles()?.forEach { f ->
+      if (f.isFile && runCatching { f.delete() }.getOrDefault(false)) removed++
+    }
+    return removed
   }
 
   fun formatCacheSize(bytes: Long): String {

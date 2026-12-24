@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Hd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Speed
@@ -38,6 +39,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -207,6 +209,7 @@ fun PlayerSubtitlesSheet(
   onFontScaleChange: ((Float) -> Unit)? = null,
   onTextColorChange: ((Long) -> Unit)? = null,
   onBgOpacityChange: ((Float) -> Unit)? = null,
+  onPickLocalSubtitleFile: (() -> Unit)? = null,
 ) {
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -299,6 +302,22 @@ fun PlayerSubtitlesSheet(
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+      }
+
+      if (onPickLocalSubtitleFile != null) {
+        OutlinedButton(
+          onClick = onPickLocalSubtitleFile,
+          shape = MaterialTheme.shapes.medium,
+          modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("pick_local_subtitle_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.FolderOpen,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          androidx.compose.foundation.layout.Spacer(modifier = Modifier.size(8.dp))
+          Text("Load Local .SRT / .VTT File")
+        }
       }
 
       if (

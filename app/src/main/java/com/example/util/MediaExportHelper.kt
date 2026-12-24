@@ -140,4 +140,69 @@ object MediaExportHelper {
         copiedBytes
       }
     }
+
+  data class BatchExportItem(
+    val sourceUriString: String,
+    val title: String,
+    val mimeType: String? = null,
+  )
+
+  data class BatchExportSummary(
+    val exportedCount: Int,
+    val failedCount: Int,
+    val totalBytes: Long,
+    val firstError: String? = null,
+  )
+
+  suspend fun exportVideosToTreeUri(
+    context: Context,
+    treeUri: Uri,
+    items: List<BatchExportItem>,
+    onProgress: ((completed: Int, total: Int, currentTitle: String) -> Unit)? = null,
+  ): BatchExportSummary =
+    withContext(Dispatchers.IO) {
+      val resolver = context.contentResolver
+      val parentDocUri =
+        android.provider.DocumentsContract.buildDocumentUriUsingTree(
+          treeUri,
+          android.provider.DocumentsContract.getTreeDocumentId(treeUri),
+        )
+      var exported = 0
+      var failed = 0
+      var totalBytes = 0L
+      var firstError: String? = null
+      items.forEachIndexed { index, item ->
+        onProgress?.invoke(index, items.size, item.title)
+        val mime = detectMimeType(item.sourceUriString, item.mimeType)
+        val filename = buildSuggestedExportFilename(item.title, item.sourceUriString, mime)
+        val createResult =
+          runCatching {
+            val destUri =
+              android.provider.DocumentsContract.createDocument(resolver, parentDocUri, mime, filename)
+                ?: throw IllegalStateException("Could not create \"$filename\" in selected folder.")
+            val bytes =
+              exportVideoToDocumentUri(context, item.sourceUriString, destUri).getOrElse { err ->
+                runCatching { android.provider.DocumentsContract.deleteDocument(resolver, destUri) }
+                throw err
+              }
+            bytes
+          }
+        createResult
+          .onSuccess { bytes ->
+            exported++
+            totalBytes += bytes
+          }
+          .onFailure { err ->
+            failed++
+            if (firstError == null) firstError = err.localizedMessage ?: "Export failed"
+          }
+      }
+      onProgress?.invoke(items.size, items.size, "")
+      BatchExportSummary(
+        exportedCount = exported,
+        failedCount = failed,
+        totalBytes = totalBytes,
+        firstError = firstError,
+      )
+    }
 }
