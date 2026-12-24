@@ -117,6 +117,7 @@ import com.example.ui.components.NotificationCenterSheet
 import com.example.ui.screens.AdminConsoleScreen
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.DownloadsScreen
+import com.example.ui.screens.HelpAndSupportScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.MediaPlayerScreen
 import com.example.ui.screens.MovieDetailScreen
@@ -160,6 +161,7 @@ private const val ROUTE_PLAYER =
 private const val ROUTE_DRAMA_PLAYER =
   "drama_player?movieId={movieId}&se={se}&ep={ep}&pos={pos}"
 private const val ROUTE_ADMIN = "admin_console"
+private const val ROUTE_HELP = "help_support"
 
 private fun buildDetailRoute(movieId: String): String = "detail/${Uri.encode(movieId)}"
 
@@ -543,6 +545,8 @@ private fun DecanMainShell(
   val offlineNavState = remember { OfflineLibraryNavState() }
 
   var showNotificationSheet by remember { mutableStateOf(false) }
+  var helpInitialCategory by remember { mutableStateOf("Playback") }
+  var helpInitialDescription by remember { mutableStateOf("") }
 
   val currentSettingsState by rememberUpdatedState(appSettings)
 
@@ -939,10 +943,12 @@ private fun DecanMainShell(
               DownloadsScreen(
                 storageLocation = appSettings.storageLocation,
                 allowMeteredDownloads = appSettings.allowMeteredDownloads,
+                downloadMode = appSettings.downloadMode,
                 progressStore = progressStore,
                 navState = offlineNavState,
                 onChangeStorageLocation = settingsRepository::setStorageLocation,
                 onSetAllowMeteredDownloads = settingsRepository::setAllowMeteredDownloads,
+                onSetDownloadMode = settingsRepository::setDownloadMode,
                 onPlayLocalFile = { localUri, title ->
                   navController.navigate(buildPlayerRoute(localUri = localUri, localTitle = title))
                 },
@@ -1037,6 +1043,7 @@ private fun DecanMainShell(
                 onSetDefaultPlaybackSpeed = settingsRepository::setDefaultPlaybackSpeed,
                 onSetAllowMeteredDownloads = settingsRepository::setAllowMeteredDownloads,
                 onSetAllowRoamingDownloads = settingsRepository::setAllowRoamingDownloads,
+                onSetDownloadMode = settingsRepository::setDownloadMode,
                 onSetIncludeSubtitlesInBatch = settingsRepository::setIncludeSubtitlesInBatch,
                 onSetStorageLocation = settingsRepository::setStorageLocation,
                 onSetCacheBudgetMb = { budgetMb ->
@@ -1098,6 +1105,11 @@ private fun DecanMainShell(
                       if (isFirebaseConfigured) Firebase.auth.currentUser else null
                     ),
                 onOpenAdminConsole = { navController.navigate(ROUTE_ADMIN) },
+                onOpenHelpSupport = {
+                  helpInitialCategory = "Playback"
+                  helpInitialDescription = ""
+                  navController.navigate(ROUTE_HELP)
+                },
                 modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
               )
             }
@@ -1114,6 +1126,13 @@ private fun DecanMainShell(
                 catalogRepository = catalogRepository,
                 allowMeteredDownloads = appSettings.allowMeteredDownloads,
                 allowRoamingDownloads = appSettings.allowRoamingDownloads,
+                likedMovieIds = appSettings.likedMovieIds,
+                onToggleLocalLike = settingsRepository::toggleLikedMovieId,
+                onOpenHelpBugReport = { category, prefill ->
+                  helpInitialCategory = category
+                  helpInitialDescription = prefill
+                  navController.navigate(ROUTE_HELP)
+                },
                 includeSubtitlesInBatch = appSettings.includeSubtitlesInBatch,
                 storageLocation = appSettings.storageLocation,
                 onChangeStorageLocation = settingsRepository::setStorageLocation,
@@ -1323,6 +1342,17 @@ private fun DecanMainShell(
                   catalogRepository.clearCachedCatalog()
                   onNotify("Cleared image & catalog caches")
                 },
+                onBack = { navController.popBackStack() },
+                onNotify = onNotify,
+              )
+            }
+
+            composable(ROUTE_HELP) {
+              HelpAndSupportScreen(
+                isSignedIn = isSignedIn,
+                userDisplayName = userDisplayName,
+                initialCategory = helpInitialCategory,
+                initialDescription = helpInitialDescription,
                 onBack = { navController.popBackStack() },
                 onNotify = onNotify,
               )

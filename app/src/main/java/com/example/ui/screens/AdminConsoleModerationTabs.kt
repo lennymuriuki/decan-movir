@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.admin.AdminAppConfig
+import com.example.data.admin.BugReport
 import com.example.data.admin.HomeAnnouncement
 import com.example.data.admin.ManagedUserRole
 import com.example.data.admin.MovieReview
@@ -104,11 +105,13 @@ fun AdminMerchandisingTab(
 fun AdminModerationTab(
   reviews: List<MovieReview>,
   reports: List<StreamReport>,
+  bugReports: List<BugReport> = emptyList(),
   roles: List<ManagedUserRole>,
   announcements: List<HomeAnnouncement>,
   onFlagReview: (String, Boolean) -> Unit,
   onDeleteReview: (String) -> Unit,
   onUpdateReportStatus: (String, String) -> Unit,
+  onUpdateBugReportStatus: (String, String) -> Unit = { _, _ -> },
   onUpsertRole: (uid: String, name: String, role: String, banned: Boolean) -> Unit,
   onPublishAnnouncement: (title: String, msg: String, targetId: String) -> Unit,
 ) {
@@ -183,6 +186,62 @@ fun AdminModerationTab(
                   Text("Resolve")
                 }
                 OutlinedButton(onClick = { onUpdateReportStatus(r.id, StreamReport.STATUS_DISMISSED) }) {
+                  Text("Dismiss")
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // User Bug Reports Queue
+    Card(
+      colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+      shape = RoundedCornerShape(12.dp),
+      modifier = Modifier.fillMaxWidth().testTag("admin_bug_reports_card"),
+    ) {
+      Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+          "Bug Reports (${bugReports.count { it.status == StreamReport.STATUS_OPEN }} open / ${bugReports.size})",
+          style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+        )
+        if (bugReports.isEmpty()) {
+          Text(
+            "No bug reports submitted yet.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        } else {
+          bugReports.take(15).forEach { bug ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              Text(
+                "${bug.category} • ${bug.reporterName} [${bug.status}]",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+              )
+              Text(
+                bug.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              if (bug.diagnosticsSummary.isNotBlank()) {
+                Text(
+                  text = bug.diagnosticsSummary.take(260),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                )
+              }
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                  onClick = { onUpdateBugReportStatus(bug.id, StreamReport.STATUS_RESOLVED) },
+                ) {
+                  Icon(Icons.Filled.Check, contentDescription = null)
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text("Resolve")
+                }
+                OutlinedButton(
+                  onClick = { onUpdateBugReportStatus(bug.id, StreamReport.STATUS_DISMISSED) },
+                ) {
                   Text("Dismiss")
                 }
               }

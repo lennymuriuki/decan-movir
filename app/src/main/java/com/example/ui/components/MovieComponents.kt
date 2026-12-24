@@ -3,9 +3,11 @@ package com.example.ui.components
 import androidx.annotation.OptIn
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -29,9 +31,12 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Button
@@ -39,11 +44,13 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -127,6 +134,7 @@ fun MoviePosterImage(
   }
 }
 
+@kotlin.OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun MoviePosterCard(
   movie: Movie,
@@ -136,14 +144,20 @@ fun MoviePosterCard(
   rankOverride: Int? = null,
   compact: Boolean = false,
   reducedMotion: Boolean = false,
+  isLiked: Boolean = false,
+  onToggleLike: (() -> Unit)? = null,
+  onShare: (() -> Unit)? = null,
+  onReportIssue: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
+  val context = LocalContext.current
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
   val pressScale by animateFloatAsState(
     targetValue = if (isPressed && !reducedMotion) 0.96f else 1f,
     label = "card_press_scale",
   )
+  var showQuickSheet by remember(movie.id) { mutableStateOf(false) }
 
   Column(
     modifier =
@@ -153,10 +167,11 @@ fun MoviePosterCard(
           scaleY = pressScale
         }
         .clip(MaterialTheme.shapes.medium)
-        .clickable(
+        .combinedClickable(
           interactionSource = interactionSource,
           indication = androidx.compose.material3.ripple(),
           onClick = onClick,
+          onLongClick = { showQuickSheet = true },
         )
         .testTag("movie_card_${movie.id}"),
     verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp),
@@ -235,15 +250,15 @@ fun MoviePosterCard(
             modifier = Modifier.padding(horizontal = if (compact) 5.dp else 7.dp, vertical = 2.dp),
           )
         }
-      } else if (savedEntry?.favorite == true) {
+      } else if (isLiked || savedEntry?.favorite == true) {
         Surface(
-          color = MaterialTheme.colorScheme.secondary,
+          color = Color(0xFFFB7185),
           shape = CircleShape,
           modifier = Modifier.align(Alignment.TopStart).padding(badgePadding),
         ) {
           Icon(
             imageVector = Icons.Filled.Favorite,
-            contentDescription = "Favorite",
+            contentDescription = "Liked",
             tint = Color.White,
             modifier = Modifier.padding(4.dp).size(11.dp),
           )
@@ -348,6 +363,166 @@ fun MoviePosterCard(
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
+    }
+  }
+
+  if (showQuickSheet) {
+    val shareAction = onShare ?: {
+      val shareText =
+        buildString {
+          append(movie.title)
+          if (movie.releaseYear.isNotBlank()) append(" (${movie.releaseYear})")
+          append("\n")
+          if (!movie.imdbRating.isNullOrBlank()) append("★ ${movie.imdbRating} • ")
+          append(movie.genre)
+          append("\n\nWatching on Decan Movie")
+        }
+      runCatching {
+        val sendIntent =
+          android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_SUBJECT, movie.title)
+            putExtra(android.content.Intent.EXTRA_TEXT, shareText)
+          }
+        context.startActivity(android.content.Intent.createChooser(sendIntent, "Share ${movie.title}"))
+      }
+      Unit
+    }
+
+    ModalBottomSheet(
+      onDismissRequest = { showQuickSheet = false },
+      containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+      Column(
+        modifier =
+          Modifier.fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp)
+            .testTag("poster_quick_sheet_${movie.id}"),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          MoviePosterImage(
+            imageUrl = movie.posterUrl,
+            contentDescription = movie.title,
+            modifier =
+              Modifier.width(56.dp)
+                .aspectRatio(2f / 3f)
+                .clip(MaterialTheme.shapes.small),
+          )
+          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+              text = movie.title,
+              style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text =
+                listOfNotNull(
+                  movie.releaseYear.takeIf { it.isNotBlank() },
+                  movie.genre.takeIf { it.isNotBlank() },
+                  movie.imdbRating?.takeIf { it.isNotBlank() }?.let { "★ $it" },
+                ).joinToString(" • "),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          if (onToggleLike != null) {
+            OutlinedButton(
+              onClick = {
+                onToggleLike()
+                showQuickSheet = false
+              },
+              shape = MaterialTheme.shapes.medium,
+              modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("quick_like_${movie.id}"),
+            ) {
+              Icon(
+                imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                contentDescription = if (isLiked) "Unlike" else "Like",
+                tint = if (isLiked) Color(0xFFFB7185) else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(if (isLiked) "Liked" else "Like", maxLines = 1)
+            }
+          }
+          OutlinedButton(
+            onClick = {
+              onToggleWatchlist()
+              showQuickSheet = false
+            },
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("quick_sheet_watchlist_${movie.id}"),
+          ) {
+            Icon(
+              imageVector = if (savedEntry != null) Icons.Filled.Bookmark else Icons.Filled.BookmarkAdd,
+              contentDescription = if (savedEntry != null) "Remove from watchlist" else "Save to watchlist",
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(if (savedEntry != null) "Saved" else "Watchlist", maxLines = 1)
+          }
+        }
+
+        Button(
+          onClick = {
+            showQuickSheet = false
+            onClick()
+          },
+          shape = MaterialTheme.shapes.medium,
+          modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("quick_open_${movie.id}"),
+        ) {
+          Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Open Details & Play")
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          OutlinedButton(
+            onClick = {
+              showQuickSheet = false
+              shareAction()
+            },
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("quick_share_${movie.id}"),
+          ) {
+            Icon(Icons.Filled.Share, contentDescription = "Share title", modifier = Modifier.size(17.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Share", maxLines = 1)
+          }
+          if (onReportIssue != null) {
+            OutlinedButton(
+              onClick = {
+                showQuickSheet = false
+                onReportIssue()
+              },
+              shape = MaterialTheme.shapes.medium,
+              modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("quick_report_${movie.id}"),
+            ) {
+              Icon(Icons.Filled.Flag, contentDescription = "Report issue", modifier = Modifier.size(17.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Report Issue", maxLines = 1)
+            }
+          }
+        }
+      }
     }
   }
 }

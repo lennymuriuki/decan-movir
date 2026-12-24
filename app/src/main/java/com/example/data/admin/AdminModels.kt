@@ -13,6 +13,8 @@ data class MovieReview(
   val reviewText: String = "",
   val flagged: Boolean = false,
   val createdAtMs: Long = 0L,
+  val likeCount: Int = 0,
+  val likedByMe: Boolean = false,
 )
 
 @Immutable
@@ -100,4 +102,22 @@ data class ManagedUserRole(
   val role: String = "VIEWER",
   val banned: Boolean = false,
   val updatedAtMs: Long = 0L,
+)
+
+@Immutable
+data class MovieLikeStats(
+  val count: Int = 0,
+  val likedByMe: Boolean = false,
+)
+
+@Immutable
+data class BugReport(
+  val id: String = "",
+  val reporterUid: String = "",
+  val reporterName: String = "Viewer",
+  val category: String = "Playback",
+  val description: String = "",
+  val diagnosticsSummary: String = "",
+  val status: String = StreamReport.STATUS_OPEN,
+  val createdAtMs: Long = 0L,
 )

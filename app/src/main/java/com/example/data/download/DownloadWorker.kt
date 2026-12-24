@@ -483,7 +483,17 @@ class DownloadWorker(
     internal fun buildRangeHeader(existingBytes: Long): String? =
       if (existingBytes > 0L) String.format(Locale.US, "bytes=%d-", existingBytes) else null
 
+    const val SERIAL_WORK_NAME = "decan_serial_download_queue"
+
     fun uniqueWorkName(taskId: Long): String = "decan_dl_$taskId"
+
+    fun taskTag(taskId: Long): String = "decan_dl_task_$taskId"
+
+    fun isSingleDownloadMode(context: Context): Boolean {
+      val prefs =
+        context.applicationContext.getSharedPreferences("decan_movie_settings", Context.MODE_PRIVATE)
+      return prefs.getString("download_mode", "MULTI").equals("SINGLE", ignoreCase = true)
+    }
 
     fun enqueueOrResume(
       context: Context,
@@ -508,16 +518,23 @@ class DownloadWorker(
           .setInputData(data)
           .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
           .addTag(TAG_WORK_DOWNLOAD)
+          .addTag(taskTag(record.task.id))
           .build()
 
-      WorkManager.getInstance(appCtx)
-        .enqueueUniqueWork(uniqueWorkName(record.task.id), ExistingWorkPolicy.REPLACE, request)
+      val wm = WorkManager.getInstance(appCtx)
+      if (isSingleDownloadMode(appCtx)) {
+        wm.enqueueUniqueWork(SERIAL_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+      } else {
+        wm.enqueueUniqueWork(uniqueWorkName(record.task.id), ExistingWorkPolicy.REPLACE, request)
+      }
     }
 
     fun pause(context: Context, taskId: Long) {
       val appCtx = context.applicationContext
       WorkDownloadStore.setPausedByUser(appCtx, taskId, true)
-      WorkManager.getInstance(appCtx).cancelUniqueWork(uniqueWorkName(taskId))
+      val wm = WorkManager.getInstance(appCtx)
+      wm.cancelUniqueWork(uniqueWorkName(taskId))
+      wm.cancelAllWorkByTag(taskTag(taskId))
       WorkDownloadStore.updateProgress(
         appCtx,
         taskId,
@@ -529,7 +546,9 @@ class DownloadWorker(
 
     fun cancelAndDelete(context: Context, taskId: Long) {
       val appCtx = context.applicationContext
-      WorkManager.getInstance(appCtx).cancelUniqueWork(uniqueWorkName(taskId))
+      val wm = WorkManager.getInstance(appCtx)
+      wm.cancelUniqueWork(uniqueWorkName(taskId))
+      wm.cancelAllWorkByTag(taskTag(taskId))
       val partFile = File(File(appCtx.filesDir, "work_downloads_tmp"), "task_${taskId}.part")
       runCatching { if (partFile.exists()) partFile.delete() }
       WorkDownloadStore.remove(appCtx, taskId)

@@ -98,6 +98,7 @@ import com.example.data.local.PhoneVideoSortMode
 import com.example.data.local.SafBreadcrumb
 import com.example.data.local.SafDirectoryListing
 import com.example.data.model.Movie
+import com.example.data.settings.DownloadMode
 import com.example.data.settings.DownloadStorageLocation
 import com.example.data.settings.DownloadWatchProgress
 import com.example.data.settings.PlaybackProgressStore
@@ -119,11 +120,13 @@ import kotlinx.coroutines.launch
 fun DownloadsScreen(
   storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
   allowMeteredDownloads: Boolean = true,
+  downloadMode: DownloadMode = DownloadMode.MULTI,
   progressStore: PlaybackProgressStore? = null,
   navState: OfflineLibraryNavState = remember { OfflineLibraryNavState() },
   previewTasks: List<DownloadTaskInfo>? = null,
   onChangeStorageLocation: (DownloadStorageLocation) -> Unit = {},
   onSetAllowMeteredDownloads: (Boolean) -> Unit = {},
+  onSetDownloadMode: (DownloadMode) -> Unit = {},
   onPlayLocalFile: (localUri: String, title: String) -> Unit = { _, _ -> },
   onPlayDownloadedTask:
     ((task: DownloadTaskInfo, resumePositionMs: Long, seriesKey: String?) -> Unit)? =
@@ -803,6 +806,31 @@ fun DownloadsScreen(
                       selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     ),
                   modifier = Modifier.testTag("downloads_wifi_only_chip"),
+                )
+                FilterChip(
+                  selected = downloadMode == DownloadMode.SINGLE,
+                  onClick = {
+                    val next =
+                      if (downloadMode == DownloadMode.SINGLE) DownloadMode.MULTI
+                      else DownloadMode.SINGLE
+                    onSetDownloadMode(next)
+                    onNotify(
+                      if (next == DownloadMode.SINGLE) "Single Queue: 1 download at a time"
+                      else "Multi-DL: parallel downloads enabled"
+                    )
+                  },
+                  label = {
+                    Text(
+                      if (downloadMode == DownloadMode.SINGLE) "Single Queue" else "Multi-DL",
+                      style = MaterialTheme.typography.labelSmall,
+                    )
+                  },
+                  colors =
+                    FilterChipDefaults.filterChipColors(
+                      selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                      selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    ),
+                  modifier = Modifier.testTag("downloads_mode_chip"),
                 )
                 DownloadStorageLocation.entries.forEach { loc ->
                   FilterChip(

@@ -20,17 +20,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RateReview
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -212,6 +219,7 @@ private fun ProviderChipRow(label: String, providers: List<String>) {
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RatingsAndReviewsSection(
   reviews: List<MovieReview>,
@@ -219,6 +227,13 @@ fun RatingsAndReviewsSection(
   onSubmitReview: (rating: Int, text: String) -> Unit,
   onReportBrokenLink: (reason: String) -> Unit,
   modifier: Modifier = Modifier,
+  currentUserId: String? = null,
+  movieLiked: Boolean = false,
+  movieLikeCount: Int = 0,
+  onToggleMovieLike: (() -> Unit)? = null,
+  onShareMovie: (() -> Unit)? = null,
+  onToggleReviewLike: ((MovieReview) -> Unit)? = null,
+  onDeleteReview: ((MovieReview) -> Unit)? = null,
 ) {
   var showComposer by remember { mutableStateOf(false) }
   var showReportDialog by remember { mutableStateOf(false) }
@@ -227,27 +242,66 @@ fun RatingsAndReviewsSection(
   var reportReason by remember { mutableStateOf("Stream unavailable or failed to load") }
 
   Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.SpaceBetween,
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
       Column {
         Text(
-          text = "Ratings & Reviews",
+          text = "Community • Likes & Comments",
           style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
           color = MaterialTheme.colorScheme.onBackground,
         )
         val avg = if (reviews.isNotEmpty()) reviews.map { it.rating }.average() else 0.0
         Text(
           text =
-            if (reviews.isNotEmpty()) String.format("%.1f / 10 • %d review(s)", avg, reviews.size)
-            else "Be the first to rate this title",
+            if (reviews.isNotEmpty()) String.format("%.1f / 10 • %d comment(s)", avg, reviews.size)
+            else "Be the first to like or comment on this title",
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
-      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        if (onToggleMovieLike != null) {
+          OutlinedButton(
+            onClick = onToggleMovieLike,
+            shape = RoundedCornerShape(8.dp),
+            border =
+              BorderStroke(
+                1.dp,
+                if (movieLiked) Color(0xFFFB7185) else MaterialTheme.colorScheme.outlineVariant,
+              ),
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("detail_like_movie_button"),
+          ) {
+            Icon(
+              imageVector = if (movieLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+              contentDescription = if (movieLiked) "Unlike movie" else "Like movie",
+              tint = if (movieLiked) Color(0xFFFB7185) else MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+              text = if (movieLikeCount > 0) "$movieLikeCount" else if (movieLiked) "Liked" else "Like",
+              style = MaterialTheme.typography.labelSmall,
+              color = if (movieLiked) Color(0xFFFB7185) else MaterialTheme.colorScheme.onSurface,
+            )
+          }
+        }
+        if (onShareMovie != null) {
+          OutlinedButton(
+            onClick = onShareMovie,
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("detail_share_movie_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Share,
+              contentDescription = "Share movie",
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Share", style = MaterialTheme.typography.labelSmall)
+          }
+        }
         OutlinedButton(
           onClick = { showReportDialog = true },
           shape = RoundedCornerShape(8.dp),
@@ -268,11 +322,11 @@ fun RatingsAndReviewsSection(
         ) {
           Icon(
             imageVector = Icons.Filled.RateReview,
-            contentDescription = "Write review",
+            contentDescription = "Write comment or review",
             modifier = Modifier.size(16.dp),
           )
           Spacer(modifier = Modifier.width(4.dp))
-          Text("Rate", style = MaterialTheme.typography.labelSmall)
+          Text("Comment / Rate", style = MaterialTheme.typography.labelSmall)
         }
       }
     }
@@ -320,6 +374,48 @@ fun RatingsAndReviewsSection(
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
             )
+            if (onToggleReviewLike != null || (onDeleteReview != null && currentUserId != null && rev.userId == currentUserId)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                if (onToggleReviewLike != null) {
+                  TextButton(
+                    onClick = { onToggleReviewLike(rev) },
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("review_like_${rev.id}"),
+                  ) {
+                    Icon(
+                      imageVector = if (rev.likedByMe) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                      contentDescription = if (rev.likedByMe) "Remove helpful vote" else "Like comment",
+                      tint = if (rev.likedByMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                      modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                      text = if (rev.likeCount > 0) "Helpful (${rev.likeCount})" else "Helpful",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = if (rev.likedByMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                } else {
+                  Spacer(modifier = Modifier.width(1.dp))
+                }
+                if (onDeleteReview != null && currentUserId != null && rev.userId == currentUserId) {
+                  IconButton(
+                    onClick = { onDeleteReview(rev) },
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("review_delete_${rev.id}"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.DeleteOutline,
+                      contentDescription = "Delete your comment",
+                      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+                }
+              }
+            }
           }
         }
       }

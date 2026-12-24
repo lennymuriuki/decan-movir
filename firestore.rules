@@ -268,6 +268,59 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(alertId);
     }
 
+    match /movie_likes/{voteId} {
+      allow get, list: if true;
+      allow create: if isSignedIn() &&
+                       isValidId(voteId) &&
+                       incoming().keys().hasAll(['movieId', 'userId', 'createdAt']) &&
+                       incoming().keys().hasOnly(['movieId', 'userId', 'createdAt']) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().movieId is string && incoming().movieId.size() >= 1 && incoming().movieId.size() <= 120 &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+      allow update: if false;
+      allow delete: if isSignedIn() && existing().userId == request.auth.uid;
+    }
+
+    match /review_likes/{likeId} {
+      allow get, list: if true;
+      allow create: if isSignedIn() &&
+                       isValidId(likeId) &&
+                       incoming().keys().hasAll(['reviewId', 'userId', 'createdAt']) &&
+                       incoming().keys().hasOnly(['reviewId', 'userId', 'createdAt']) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().reviewId is string && incoming().reviewId.size() >= 1 && incoming().reviewId.size() <= 120 &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+      allow update: if false;
+      allow delete: if isSignedIn() && existing().userId == request.auth.uid;
+    }
+
+    match /bug_reports/{reportId} {
+      allow get: if isAdmin() || (isSignedIn() && existing().reporterUid == request.auth.uid);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+                       isValidId(reportId) &&
+                       incoming().keys().hasAll([
+                         'reporterUid', 'reporterName', 'category',
+                         'description', 'diagnosticsSummary', 'status', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'reporterUid', 'reporterName', 'category',
+                         'description', 'diagnosticsSummary', 'status', 'createdAt'
+                       ]) &&
+                       incoming().reporterUid == request.auth.uid &&
+                       incoming().reporterName is string && incoming().reporterName.size() <= 80 &&
+                       incoming().category is string && incoming().category.size() >= 1 && incoming().category.size() <= 40 &&
+                       incoming().description is string && incoming().description.size() >= 1 && incoming().description.size() <= 1000 &&
+                       incoming().diagnosticsSummary is string && incoming().diagnosticsSummary.size() <= 1500 &&
+                       incoming().status == 'OPEN' &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+      allow update: if isAdmin() &&
+                       isValidId(reportId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status']) &&
+                       incoming().status in ['OPEN', 'RESOLVED', 'DISMISSED'];
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+
     match /user_roles/{uid} {
       allow get: if isAdmin() || isOwner(uid);
       allow list: if isAdmin();

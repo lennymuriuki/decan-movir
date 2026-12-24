@@ -15,6 +15,11 @@ enum class AppThemeMode(val label: String) {
   LIGHT("Editorial Light"),
 }
 
+enum class DownloadMode(val label: String, val shortLabel: String) {
+  SINGLE("Single (1 at a time)", "Single"),
+  MULTI("Multi (Parallel)", "Multi"),
+}
+
 /**
  * Storage destinations for offline downloads (Fix 17: legacy DEVICE_ROOT migrated to PUBLIC_DOWNLOADS).
  */
@@ -41,6 +46,7 @@ data class AppSettings(
   val defaultPlaybackSpeed: Float = 1.0f,
   val allowMeteredDownloads: Boolean = true,
   val allowRoamingDownloads: Boolean = false,
+  val downloadMode: DownloadMode = DownloadMode.MULTI,
   val includeSubtitlesInBatch: Boolean = true,
   val storageLocation: DownloadStorageLocation = DownloadStorageLocation.PUBLIC_DOWNLOADS,
   val enableDownloadNotifications: Boolean = true,
@@ -48,6 +54,7 @@ data class AppSettings(
   val skippedSignIn: Boolean = false,
   val cacheBudgetMb: Int = MediaResourceCacheManager.DEFAULT_CACHE_BUDGET_MB,
   val recentSearches: List<String> = emptyList(),
+  val likedMovieIds: Set<String> = emptySet(),
   val subtitleFontScale: Float = 1.0f,
   val subtitleTextColorArgb: Long = 0xFFFFFFFFL,
   val subtitleBgOpacity: Float = 0.65f,
@@ -86,6 +93,10 @@ class AppSettingsRepository(context: Context) {
       defaultPlaybackSpeed = prefs.getFloat(KEY_SPEED, 1.0f),
       allowMeteredDownloads = prefs.getBoolean(KEY_METERED_DL, true),
       allowRoamingDownloads = prefs.getBoolean(KEY_ROAMING_DL, false),
+      downloadMode =
+        DownloadMode.entries.firstOrNull {
+          it.name == prefs.getString(KEY_DOWNLOAD_MODE, DownloadMode.MULTI.name)
+        } ?: DownloadMode.MULTI,
       includeSubtitlesInBatch = prefs.getBoolean(KEY_BATCH_SUBS, true),
       storageLocation = storage,
       enableDownloadNotifications = prefs.getBoolean(KEY_NOTIF_DOWNLOADS, true),
@@ -93,6 +104,7 @@ class AppSettingsRepository(context: Context) {
       skippedSignIn = prefs.getBoolean(KEY_SKIPPED_SIGN_IN, false),
       cacheBudgetMb = budgetMb,
       recentSearches = readRecentSearches(),
+      likedMovieIds = prefs.getStringSet(KEY_LIKED_MOVIE_IDS, emptySet())?.toSet().orEmpty(),
       subtitleFontScale = prefs.getFloat(KEY_SUBTITLE_FONT_SCALE, 1.0f).coerceIn(0.75f, 1.8f),
       subtitleTextColorArgb = prefs.getLong(KEY_SUBTITLE_TEXT_COLOR, 0xFFFFFFFFL),
       subtitleBgOpacity = prefs.getFloat(KEY_SUBTITLE_BG_OPACITY, 0.65f).coerceIn(0f, 1f),
@@ -153,6 +165,22 @@ class AppSettingsRepository(context: Context) {
   fun setAllowRoamingDownloads(allowed: Boolean) {
     prefs.edit().putBoolean(KEY_ROAMING_DL, allowed).apply()
     _settings.update { it.copy(allowRoamingDownloads = allowed) }
+  }
+
+  fun setDownloadMode(mode: DownloadMode) {
+    prefs.edit().putString(KEY_DOWNLOAD_MODE, mode.name).apply()
+    _settings.update { it.copy(downloadMode = mode) }
+  }
+
+  fun toggleLikedMovieId(movieId: String): Boolean {
+    val clean = movieId.trim()
+    if (clean.isBlank()) return false
+    val current = _settings.value.likedMovieIds
+    val nowLiked = clean !in current
+    val next = if (nowLiked) current + clean else current - clean
+    prefs.edit().putStringSet(KEY_LIKED_MOVIE_IDS, next).apply()
+    _settings.update { it.copy(likedMovieIds = next) }
+    return nowLiked
   }
 
   fun setIncludeSubtitlesInBatch(include: Boolean) {
@@ -243,6 +271,7 @@ class AppSettingsRepository(context: Context) {
     const val KEY_SPEED = "default_speed"
     const val KEY_METERED_DL = "allow_metered_dl"
     const val KEY_ROAMING_DL = "allow_roaming_dl"
+    const val KEY_DOWNLOAD_MODE = "download_mode"
     const val KEY_BATCH_SUBS = "include_batch_subs"
     const val KEY_STORAGE_LOCATION = "download_storage_location"
     const val KEY_NOTIF_DOWNLOADS = "notif_downloads"
@@ -250,6 +279,7 @@ class AppSettingsRepository(context: Context) {
     const val KEY_SKIPPED_SIGN_IN = "skipped_sign_in"
     const val KEY_CACHE_BUDGET_MB = "cache_budget_mb"
     const val KEY_RECENT_SEARCHES = "recent_searches_json"
+    const val KEY_LIKED_MOVIE_IDS = "liked_movie_ids"
     const val KEY_SUBTITLE_FONT_SCALE = "subtitle_font_scale"
     const val KEY_SUBTITLE_TEXT_COLOR = "subtitle_text_color"
     const val KEY_SUBTITLE_BG_OPACITY = "subtitle_bg_opacity"

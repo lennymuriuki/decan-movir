@@ -114,6 +114,7 @@ fun AdminConsoleScreen(
   val adminRepo = remember(context) { AdminRepository(context) }
   var activeTab by remember { mutableStateOf(AdminTab.OVERVIEW) }
   var reports by remember { mutableStateOf<List<StreamReport>>(emptyList()) }
+  var bugReports by remember { mutableStateOf<List<com.example.data.admin.BugReport>>(emptyList()) }
   var reviews by remember { mutableStateOf<List<MovieReview>>(emptyList()) }
   var overrides by remember { mutableStateOf<List<CatalogOverride>>(emptyList()) }
   var roles by remember { mutableStateOf<List<ManagedUserRole>>(emptyList()) }
@@ -134,12 +135,14 @@ fun AdminConsoleScreen(
 
   suspend fun reloadAdminData() {
     val reportsDef = scope.async { adminRepo.loadAllReports() }
+    val bugsDef = scope.async { adminRepo.loadAllBugReports() }
     val reviewsDef = scope.async { adminRepo.loadRecentReviews() }
     val overridesDef = scope.async { adminRepo.loadCatalogOverrides() }
     val rolesDef = scope.async { adminRepo.loadUserRoles() }
     val annDef = scope.async { adminRepo.loadAnnouncements() }
     val cfgDef = scope.async { adminRepo.loadAdminAppConfig() }
     reports = reportsDef.await()
+    bugReports = bugsDef.await()
     reviews = reviewsDef.await()
     overrides = overridesDef.await()
     roles = rolesDef.await()
@@ -312,6 +315,7 @@ fun AdminConsoleScreen(
             AdminModerationTab(
               reviews = reviews,
               reports = reports,
+              bugReports = bugReports,
               roles = roles,
               announcements = announcements,
               onFlagReview = { id, flagged ->
@@ -336,6 +340,16 @@ fun AdminConsoleScreen(
                       onNotify("Report marked $st")
                       reports = adminRepo.loadAllReports()
                     }
+                }
+              },
+              onUpdateBugReportStatus = { id, st ->
+                scope.launch {
+                  adminRepo.updateBugReportStatus(id, st)
+                    .onSuccess {
+                      onNotify("Bug report marked $st")
+                      bugReports = adminRepo.loadAllBugReports()
+                    }
+                    .onFailure { err -> onNotify(err.localizedMessage ?: "Failed to update bug report") }
                 }
               },
               onUpsertRole = { uid, name, role, banned ->

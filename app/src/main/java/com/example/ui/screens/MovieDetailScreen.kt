@@ -77,6 +77,7 @@ import com.example.data.remote.moviebox.MovieBoxSeason
 import com.example.data.remote.moviebox.MovieBoxStream
 import com.example.data.remote.moviebox.MovieBoxSubtitle
 import com.example.data.admin.AdminRepository
+import com.example.data.admin.MovieLikeStats
 import com.example.data.admin.MovieReview
 import com.example.data.remote.TmdbCastMember
 import com.example.data.remote.TmdbWatchAvailability
@@ -118,6 +119,9 @@ fun MovieDetailScreen(
   onRemoveEntry: (String, String) -> Unit,
   modifier: Modifier = Modifier,
   allowRoamingDownloads: Boolean = false,
+  likedMovieIds: Set<String> = emptySet(),
+  onToggleLocalLike: (String) -> Boolean = { false },
+  onOpenHelpBugReport: (category: String, prefill: String) -> Unit = { _, _ -> },
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -137,6 +141,7 @@ fun MovieDetailScreen(
   var castMembers by remember(movieId) { mutableStateOf<List<TmdbCastMember>>(emptyList()) }
   var watchAvailability by remember(movieId) { mutableStateOf<TmdbWatchAvailability?>(null) }
   var reviews by remember(movieId) { mutableStateOf<List<MovieReview>>(emptyList()) }
+  var movieLikeStats by remember(movieId) { mutableStateOf(MovieLikeStats()) }
   val adminRepo = remember(context) { AdminRepository(context) }
   val currentFirebaseUser =
     remember(context) {
@@ -222,6 +227,7 @@ fun MovieDetailScreen(
     if (enriched != null) {
       val tmdbDef = scope.async { catalogRepository.getTmdbRichDetail(enriched, region = "KE") }
       val revDef = scope.async { adminRepo.loadReviewsForMovie(enriched.id) }
+      val likesDef = scope.async { adminRepo.loadMovieLikes(enriched.id, currentFirebaseUser?.uid) }
       tmdbDef.await()?.let { td ->
         castMembers = td.cast
         watchAvailability = td.watchAvailability
@@ -229,7 +235,9 @@ fun MovieDetailScreen(
           recommendations = td.recommendations.filter { it.id != movieId }
         }
       }
-      reviews = revDef.await()
+      val loadedReviews = revDef.await()
+      reviews = adminRepo.enrichReviewsWithLikes(loadedReviews, currentFirebaseUser?.uid)
+      movieLikeStats = likesDef.await()
     }
     isEnriching = false
   }
@@ -623,9 +631,61 @@ fun MovieDetailScreen(
 
       WhereToWatchSection(availability = watchAvailability)
 
+      val isMovieLiked = movieLikeStats.likedByMe || likedMovieIds.contains(activeMovie.id)
+      val displayLikeCount =
+        if (movieLikeStats.likedByMe) movieLikeStats.count
+        else movieLikeStats.count + (if (likedMovieIds.contains(activeMovie.id)) 1 else 0)
+
       RatingsAndReviewsSection(
         reviews = reviews,
         isSignedIn = currentFirebaseUser != null,
+        currentUserId = currentFirebaseUser?.uid,
+        movieLiked = isMovieLiked,
+        movieLikeCount = displayLikeCount,
+        onToggleMovieLike = {
+          val nowLiked = onToggleLocalLike(activeMovie.id)
+          val user = currentFirebaseUser
+          if (user != null) {
+            val prev = movieLikeStats
+            val delta = if (nowLiked == prev.likedByMe) 0 else if (nowLiked) 1 else -1
+            movieLikeStats = prev.copy(
+              likedByMe = nowLiked,
+              count = (prev.count + delta).coerceAtLeast(0),
+            )
+            scope.launch {
+              adminRepo.toggleMovieLike(user.uid, activeMovie.id, nowLiked)
+                .onSuccess {
+                  movieLikeStats = adminRepo.loadMovieLikes(activeMovie.id, user.uid)
+                }
+                .onFailure {
+                  movieLikeStats = prev
+                }
+            }
+          }
+          onNotify(if (nowLiked) "Liked ${activeMovie.title}" else "Removed like")
+        },
+        onShareMovie = {
+          val shareText =
+            buildString {
+              append(activeMovie.title)
+              if (activeMovie.releaseYear.isNotBlank()) append(" (${activeMovie.releaseYear})")
+              append("\n")
+              if (!activeMovie.imdbRating.isNullOrBlank()) append("★ ${activeMovie.imdbRating} • ")
+              append(activeMovie.genre)
+              append("\n\nCheck it out on Decan Movie")
+            }
+          runCatching {
+            val sendIntent =
+              Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, activeMovie.title)
+                putExtra(Intent.EXTRA_TEXT, shareText)
+              }
+            context.startActivity(Intent.createChooser(sendIntent, "Share ${activeMovie.title}"))
+          }.onFailure {
+            onNotify("Unable to open share menu")
+          }
+        },
         onSubmitReview = { rating, text ->
           val user = currentFirebaseUser ?: return@RatingsAndReviewsSection
           scope.launch {
@@ -638,14 +698,54 @@ fun MovieDetailScreen(
                 reviewText = text,
               )
               .onSuccess {
-                onNotify("Review published!")
-                reviews = adminRepo.loadReviewsForMovie(activeMovie.id)
+                onNotify("Comment published!")
+                val loaded = adminRepo.loadReviewsForMovie(activeMovie.id)
+                reviews = adminRepo.enrichReviewsWithLikes(loaded, user.uid)
               }
-              .onFailure { err -> onNotify(err.localizedMessage ?: "Failed to submit review") }
+              .onFailure { err -> onNotify(err.localizedMessage ?: "Failed to submit comment") }
+          }
+        },
+        onToggleReviewLike = { rev ->
+          val user = currentFirebaseUser
+          if (user == null) {
+            onNotify("Sign in with Google in Settings to like comments")
+            return@RatingsAndReviewsSection
+          }
+          val nextLike = !rev.likedByMe
+          reviews =
+            reviews.map { item ->
+              if (item.id == rev.id) {
+                item.copy(
+                  likedByMe = nextLike,
+                  likeCount = (item.likeCount + if (nextLike) 1 else -1).coerceAtLeast(0),
+                )
+              } else item
+            }
+          scope.launch {
+            adminRepo.toggleReviewLike(user.uid, rev.id, nextLike)
+              .onFailure { err ->
+                onNotify(err.localizedMessage ?: "Could not update vote")
+                val loaded = adminRepo.loadReviewsForMovie(activeMovie.id)
+                reviews = adminRepo.enrichReviewsWithLikes(loaded, user.uid)
+              }
+          }
+        },
+        onDeleteReview = { rev ->
+          scope.launch {
+            adminRepo.deleteReview(rev.id)
+              .onSuccess {
+                reviews = reviews.filterNot { it.id == rev.id }
+                onNotify("Comment deleted")
+              }
+              .onFailure { err -> onNotify(err.localizedMessage ?: "Failed to delete comment") }
           }
         },
         onReportBrokenLink = { reason ->
-          val user = currentFirebaseUser ?: return@RatingsAndReviewsSection
+          val user = currentFirebaseUser
+          if (user == null) {
+            onOpenHelpBugReport("Playback", "Issue with ${activeMovie.title}: $reason")
+            return@RatingsAndReviewsSection
+          }
           scope.launch {
             adminRepo
               .submitStreamReport(
@@ -679,6 +779,17 @@ fun MovieDetailScreen(
                   savedEntry = savedLibraryMap[rec.id],
                   onClick = { onOpenMovie(rec) },
                   onToggleWatchlist = { onToggleQuickWatchlist(rec) },
+                  isLiked = likedMovieIds.contains(rec.id),
+                  onToggleLike = {
+                    val liked = onToggleLocalLike(rec.id)
+                    currentFirebaseUser?.let { u ->
+                      scope.launch { adminRepo.toggleMovieLike(u.uid, rec.id, liked) }
+                    }
+                    onNotify(if (liked) "Liked ${rec.title}" else "Removed like")
+                  },
+                  onReportIssue = {
+                    onOpenHelpBugReport("Playback", "Issue with ${rec.title} (${rec.releaseYear}): ")
+                  },
                   compact = true,
                   modifier = Modifier.weight(1f),
                 )

@@ -457,9 +457,161 @@ class AdminRepository(private val context: Context) {
       }
     }
 
+  suspend fun loadMovieLikes(movieId: String, currentUid: String?): MovieLikeStats =
+    withContext(Dispatchers.IO) {
+      val db = db() ?: return@withContext MovieLikeStats()
+      runCatching {
+        val snap =
+          db.collection(COL_MOVIE_LIKES)
+            .whereEqualTo("movieId", movieId.take(120))
+            .limit(500)
+            .get()
+            .await()
+        val docs = snap.documents
+        val likedByMe = !currentUid.isNullOrBlank() && docs.any { it.getString("userId") == currentUid }
+        MovieLikeStats(count = docs.size, likedByMe = likedByMe)
+      }.getOrDefault(MovieLikeStats())
+    }
+
+  suspend fun toggleMovieLike(userId: String, movieId: String, like: Boolean): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val db = db() ?: error("Sign in with Google to sync likes.")
+        val safeMovieId = movieId.trim().take(120)
+        val docId = Movie.sanitizeId("${safeMovieId}_${userId}").take(120)
+        val ref = db.collection(COL_MOVIE_LIKES).document(docId)
+        if (like) {
+          ref
+            .set(
+              mapOf(
+                "movieId" to safeMovieId,
+                "userId" to userId,
+                "createdAt" to Timestamp.now(),
+              )
+            )
+            .await()
+        } else {
+          ref.delete().await()
+        }
+        Unit
+      }
+    }
+
+  suspend fun enrichReviewsWithLikes(
+    reviews: List<MovieReview>,
+    currentUid: String?,
+  ): List<MovieReview> =
+    withContext(Dispatchers.IO) {
+      if (reviews.isEmpty()) return@withContext reviews
+      val db = db() ?: return@withContext reviews
+      reviews.map { rev ->
+        val stats =
+          runCatching {
+            val snap =
+              db.collection(COL_REVIEW_LIKES)
+                .whereEqualTo("reviewId", rev.id.take(120))
+                .limit(200)
+                .get()
+                .await()
+            val liked = !currentUid.isNullOrBlank() && snap.documents.any { it.getString("userId") == currentUid }
+            snap.size() to liked
+          }.getOrDefault(0 to false)
+        rev.copy(likeCount = stats.first, likedByMe = stats.second)
+      }
+    }
+
+  suspend fun toggleReviewLike(userId: String, reviewId: String, like: Boolean): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val db = db() ?: error("Sign in with Google to like comments.")
+        val safeReviewId = reviewId.trim().take(120)
+        val docId = Movie.sanitizeId("${safeReviewId}_${userId}").take(120)
+        val ref = db.collection(COL_REVIEW_LIKES).document(docId)
+        if (like) {
+          ref
+            .set(
+              mapOf(
+                "reviewId" to safeReviewId,
+                "userId" to userId,
+                "createdAt" to Timestamp.now(),
+              )
+            )
+            .await()
+        } else {
+          ref.delete().await()
+        }
+        Unit
+      }
+    }
+
+  suspend fun submitBugReport(
+    reporterUid: String,
+    reporterName: String,
+    category: String,
+    description: String,
+    diagnosticsSummary: String,
+  ): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val db = db() ?: error("Sign in with Google to submit a bug report.")
+        val cleanDesc = description.trim().take(1000)
+        require(cleanDesc.isNotEmpty()) { "Please describe the bug." }
+        val payload =
+          mapOf(
+            "reporterUid" to reporterUid,
+            "reporterName" to reporterName.trim().take(80).ifBlank { "Viewer" },
+            "category" to category.trim().take(40).ifBlank { "Other" },
+            "description" to cleanDesc,
+            "diagnosticsSummary" to diagnosticsSummary.trim().take(1500),
+            "status" to StreamReport.STATUS_OPEN,
+            "createdAt" to Timestamp.now(),
+          )
+        db.collection(COL_BUG_REPORTS).document().set(payload).await()
+        Unit
+      }
+    }
+
+  suspend fun loadAllBugReports(limit: Long = 50): List<BugReport> =
+    withContext(Dispatchers.IO) {
+      val db = db() ?: return@withContext emptyList()
+      runCatching {
+        db.collection(COL_BUG_REPORTS)
+          .orderBy("createdAt", Query.Direction.DESCENDING)
+          .limit(limit)
+          .get()
+          .await()
+          .documents
+          .map { doc ->
+            BugReport(
+              id = doc.id,
+              reporterUid = doc.getString("reporterUid").orEmpty(),
+              reporterName = doc.getString("reporterName").orEmpty().ifBlank { "Viewer" },
+              category = doc.getString("category").orEmpty().ifBlank { "Other" },
+              description = doc.getString("description").orEmpty(),
+              diagnosticsSummary = doc.getString("diagnosticsSummary").orEmpty(),
+              status = doc.getString("status").orEmpty().ifBlank { StreamReport.STATUS_OPEN },
+              createdAtMs = doc.getTimestamp("createdAt")?.toDate()?.time ?: 0L,
+            )
+          }
+      }.getOrDefault(emptyList())
+    }
+
+  suspend fun updateBugReportStatus(reportId: String, status: String): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val db = db() ?: error("Database unavailable")
+        require(status in setOf(StreamReport.STATUS_OPEN, StreamReport.STATUS_RESOLVED, StreamReport.STATUS_DISMISSED))
+        db.collection(COL_BUG_REPORTS).document(reportId).update("status", status).await()
+        Unit
+      }
+    }
+
   companion object {
     const val COL_REVIEWS = "reviews"
+    const val COL_REVIEW_LIKES = "review_likes"
+    const val COL_MOVIE_LIKES = "movie_likes"
     const val COL_REPORTS = "stream_reports"
+    const val COL_BUG_REPORTS = "bug_reports"
     const val COL_CATALOG_OVERRIDES = "catalog_overrides"
     const val COL_HOME_CONFIG = "home_config"
     const val DOC_APP_LIMITS = "app_limits"

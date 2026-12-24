@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AdminPanelSettings
@@ -86,6 +87,7 @@ import com.example.data.cache.MediaResourceCacheManager
 import com.example.data.download.StreamDownloadManager
 import com.example.data.settings.AppSettings
 import com.example.data.settings.AppThemeMode
+import com.example.data.settings.DownloadMode
 import com.example.data.settings.DownloadStorageLocation
 import com.example.notifications.DecanNotificationManager
 import com.example.ui.theme.AmberGold
@@ -122,6 +124,7 @@ fun SettingsScreen(
   onSetDefaultPlaybackSpeed: (Float) -> Unit,
   onSetAllowMeteredDownloads: (Boolean) -> Unit,
   onSetAllowRoamingDownloads: (Boolean) -> Unit = {},
+  onSetDownloadMode: (DownloadMode) -> Unit = {},
   onSetIncludeSubtitlesInBatch: (Boolean) -> Unit,
   onSetStorageLocation: (DownloadStorageLocation) -> Unit = {},
   onSetCacheBudgetMb: (Int) -> Unit = {},
@@ -135,6 +138,7 @@ fun SettingsScreen(
   onNotify: (String) -> Unit,
   isAdmin: Boolean = false,
   onOpenAdminConsole: () -> Unit = {},
+  onOpenHelpSupport: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -624,6 +628,43 @@ fun SettingsScreen(
           )
 
           HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+          Text(
+            text = "Download Queue Mode",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+              selected = appSettings.downloadMode == DownloadMode.SINGLE,
+              onClick = {
+                onSetDownloadMode(DownloadMode.SINGLE)
+                onNotify("Single download queue: 1 file at a time")
+              },
+              label = { Text("Single (1 at a time)") },
+              modifier = Modifier.testTag("settings_download_mode_single"),
+            )
+            FilterChip(
+              selected = appSettings.downloadMode == DownloadMode.MULTI,
+              onClick = {
+                onSetDownloadMode(DownloadMode.MULTI)
+                onNotify("Multi-download enabled: parallel queue")
+              },
+              label = { Text("Multi (Parallel)") },
+              modifier = Modifier.testTag("settings_download_mode_multi"),
+            )
+          }
+          Text(
+            text =
+              if (appSettings.downloadMode == DownloadMode.SINGLE) {
+                "Downloads finish one by one for smoother speed on slower networks."
+              } else {
+                "Multiple movies and episodes download simultaneously."
+              },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -861,6 +902,45 @@ fun SettingsScreen(
               Spacer(modifier = Modifier.width(6.dp))
               Text("Import JSON")
             }
+          }
+        }
+      }
+    }
+
+    // Help & Report Bug Card
+    item {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth().testTag("help_support_card"),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(16.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Icon(
+            imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+            contentDescription = "Help and Support",
+            tint = OceanSky,
+          )
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Help & Report a Bug",
+              style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = "Search FAQs, troubleshoot streams, or send a bug report",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          FilledTonalButton(
+            onClick = onOpenHelpSupport,
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("open_help_support_button"),
+          ) {
+            Text("Open")
           }
         }
       }
