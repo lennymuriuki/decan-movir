@@ -9,6 +9,7 @@ import com.example.data.remote.moviebox.MovieBoxCrypto
 import com.example.util.UrlValidator
 import com.google.firebase.FirebaseApp
 import com.google.firebase.Timestamp
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
@@ -486,7 +487,7 @@ class AdminRepository(private val context: Context) {
               mapOf(
                 "movieId" to safeMovieId,
                 "userId" to userId,
-                "createdAt" to Timestamp.now(),
+                "createdAt" to FieldValue.serverTimestamp(),
               )
             )
             .await()
@@ -533,7 +534,7 @@ class AdminRepository(private val context: Context) {
               mapOf(
                 "reviewId" to safeReviewId,
                 "userId" to userId,
-                "createdAt" to Timestamp.now(),
+                "createdAt" to FieldValue.serverTimestamp(),
               )
             )
             .await()
@@ -564,7 +565,7 @@ class AdminRepository(private val context: Context) {
             "description" to cleanDesc,
             "diagnosticsSummary" to diagnosticsSummary.trim().take(1500),
             "status" to StreamReport.STATUS_OPEN,
-            "createdAt" to Timestamp.now(),
+            "createdAt" to FieldValue.serverTimestamp(),
           )
         db.collection(COL_BUG_REPORTS).document().set(payload).await()
         Unit

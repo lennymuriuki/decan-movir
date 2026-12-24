@@ -93,6 +93,7 @@ import com.example.NotificationDeepLink
 import com.example.R
 import com.example.auth.AuthScreen
 import com.example.auth.signOut
+import com.example.data.admin.AdminRepository
 import com.example.data.backup.BackupExportImportManager
 import com.example.data.backup.BackupPayload
 import com.example.data.cache.MediaResourceCacheManager
@@ -530,6 +531,8 @@ private fun DecanMainShell(
   onAuthSuccess: () -> Unit,
 ) {
   val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val adminRepo = remember(context) { AdminRepository(context) }
   val progressStore = remember(context) { PlaybackProgressStore(context) }
 
   val discoverState by discoverViewModel.uiState.collectAsStateWithLifecycle()
@@ -900,6 +903,21 @@ private fun DecanMainShell(
                 onOpenNotifications = { showNotificationSheet = true },
                 onOpenSettings = { navigateTopTab(TopTab.SETTINGS) },
                 onOpenSearch = { navigateTopTab(TopTab.SEARCH) },
+                likedMovieIds = appSettings.likedMovieIds,
+                onToggleLike = { movie ->
+                  val liked = settingsRepository.toggleLikedMovieId(movie.id)
+                  if (isSignedIn && isFirebaseConfigured) {
+                    Firebase.auth.currentUser?.uid?.let { uid ->
+                      scope.launch { adminRepo.toggleMovieLike(uid, movie.id, liked) }
+                    }
+                  }
+                  onNotify(if (liked) "Liked ${movie.title}" else "Removed like")
+                },
+                onReportIssue = { movie ->
+                  helpInitialCategory = "Playback"
+                  helpInitialDescription = "Issue with ${movie.title} (${movie.releaseYear}): "
+                  navController.navigate(ROUTE_HELP)
+                },
                 modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
               )
             }
@@ -931,6 +949,21 @@ private fun DecanMainShell(
                 onOpenMovie = { movie -> openDirectStream(movie) },
                 onToggleWatchlist = onToggleQuickWatchlist,
                 gridState = searchGridState,
+                likedMovieIds = appSettings.likedMovieIds,
+                onToggleLike = { movie ->
+                  val liked = settingsRepository.toggleLikedMovieId(movie.id)
+                  if (isSignedIn && isFirebaseConfigured) {
+                    Firebase.auth.currentUser?.uid?.let { uid ->
+                      scope.launch { adminRepo.toggleMovieLike(uid, movie.id, liked) }
+                    }
+                  }
+                  onNotify(if (liked) "Liked ${movie.title}" else "Removed like")
+                },
+                onReportIssue = { movie ->
+                  helpInitialCategory = "Playback"
+                  helpInitialDescription = "Issue with ${movie.title} (${movie.releaseYear}): "
+                  navController.navigate(ROUTE_HELP)
+                },
                 modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
               )
             }
@@ -1022,7 +1055,9 @@ private fun DecanMainShell(
             }
 
             composable(TopTab.SETTINGS.route) {
-              val watchlistCount = (libraryState as? LibraryUiState.Success)?.entries?.size ?: 0
+              val libraryEntries = (libraryState as? LibraryUiState.Success)?.entries.orEmpty()
+              val watchlistCount = libraryEntries.size
+              val likesCount = libraryEntries.count { it.favorite }
               SettingsScreen(
                 appSettings = appSettings,
                 isFirebaseConfigured = isFirebaseConfigured,
@@ -1033,6 +1068,15 @@ private fun DecanMainShell(
                 isSyncPending = isSyncPending,
                 isManualSyncing = isManualSyncing,
                 savedWatchlistCount = watchlistCount,
+                savedLikesCount = likesCount,
+                continueWatching = continueWatching,
+                unreadNotifications = unreadNotifications,
+                onOpenLibraryFilter = { filter ->
+                  onSelectLibraryFilter(filter)
+                  navigateTopTab(TopTab.LIBRARY)
+                },
+                onResumeContinueWatching = ::openContinueWatching,
+                onOpenNotifications = { showNotificationSheet = true },
                 onSyncBackupNow = onSyncBackupNow,
                 onSignOut = onSignOut,
                 onAuthSuccess = onAuthSuccess,
@@ -1061,8 +1105,7 @@ private fun DecanMainShell(
                 },
                 onSetReducedMotion = settingsRepository::setReducedMotion,
                 onExportBackupJson = {
-                  val entries = (libraryState as? LibraryUiState.Success)?.entries.orEmpty()
-                  BackupExportImportManager.serializeBackup(entries, continueWatching, appSettings)
+                  BackupExportImportManager.serializeBackup(libraryEntries, continueWatching, appSettings)
                 },
                 onImportBackupJson = { rawJson ->
                   BackupExportImportManager.parseBackup(rawJson)

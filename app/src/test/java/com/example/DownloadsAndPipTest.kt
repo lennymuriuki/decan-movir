@@ -35,8 +35,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 import com.example.data.model.Movie
+import com.example.data.settings.AppSettings
 import com.example.data.settings.ContinueWatchingEntry
 import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.formatHistoryTitle
 import com.example.ui.viewmodel.LibraryFilter
 import com.example.ui.viewmodel.LibraryUiState
 
@@ -228,18 +231,21 @@ class DownloadsAndPipTest {
   }
 
   @Test
-  fun libraryScreen_displaysMeHubMenuRowsAndWatchHistoryStrip() {
+  fun settingsScreen_displaysMovedHubMenuRowsAndCleansHexHistoryTitle() {
+    assertEquals("Local Video", formatHistoryTitle("01cd4bae163ecfd4f6352d2a7b89c123"))
+    assertEquals("Reacher", formatHistoryTitle("Reacher"))
+
     var selectedFilterResult: LibraryFilter? = null
     var notificationsOpened = false
     val cw =
       listOf(
         ContinueWatchingEntry(
           movieId = "m10",
-          title = "Reacher",
+          title = "01cd4bae163ecfd4f6352d2a7b89c123",
           posterUrl = "",
-          mediaType = "Series",
-          season = 1,
-          episode = 2,
+          mediaType = "Movie",
+          season = 0,
+          episode = 0,
           positionMs = 40_000L,
           durationMs = 100_000L,
           updatedAt = 1000L,
@@ -247,39 +253,48 @@ class DownloadsAndPipTest {
       )
     composeTestRule.setContent {
       DecanMovieTheme {
-        LibraryScreen(
-          libraryState = LibraryUiState.Success(emptyList()),
-          userProfile = null,
+        SettingsScreen(
+          appSettings = AppSettings(),
+          isFirebaseConfigured = false,
+          isSignedIn = true,
           userDisplayName = "Decan Fan",
           userEmail = "fan@decan.app",
           userPhotoUrl = null,
-          isGuestMode = false,
-          selectedFilter = LibraryFilter.ALL,
-          onSelectFilter = { selectedFilterResult = it },
-          onOpenMovie = {},
-          onToggleFavorite = {},
-          onRemoveEntry = {},
-          onExploreMovies = {},
-          onSignOut = {},
+          savedWatchlistCount = 3,
+          savedLikesCount = 1,
           continueWatching = cw,
           unreadNotifications = 2,
+          onOpenLibraryFilter = { selectedFilterResult = it },
           onOpenNotifications = { notificationsOpened = true },
+          onSignOut = {},
+          onAuthSuccess = {},
+          onSetThemeMode = {},
+          onSetPreferredQuality = {},
+          onSetAutoPlayNext = {},
+          onSetAutoLoadSubtitles = {},
+          onSetDefaultPlaybackSpeed = {},
+          onSetAllowMeteredDownloads = {},
+          onSetIncludeSubtitlesInBatch = {},
+          onSetEnableDownloadNotifications = {},
+          onSetEnableTrendingNotifications = {},
+          onSendTestNotification = {},
+          onNotify = {},
         )
       }
     }
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("me_hub_menu_card").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("me_menu_my_list").assertIsDisplayed().performClick()
+    composeTestRule.onNodeWithTag("settings_library_hub_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("settings_hub_my_list").assertIsDisplayed().performClick()
     assertEquals(LibraryFilter.WATCHLIST, selectedFilterResult)
 
-    composeTestRule.onNodeWithTag("me_menu_my_likes").assertIsDisplayed().performClick()
+    composeTestRule.onNodeWithTag("settings_hub_my_likes").assertIsDisplayed().performClick()
     assertEquals(LibraryFilter.FAVORITES, selectedFilterResult)
 
-    composeTestRule.onNodeWithTag("me_menu_watch_history").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("me_watch_history_strip").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("me_menu_messages").performScrollTo().assertIsDisplayed().performClick()
+    composeTestRule.onNodeWithTag("settings_hub_messages").performScrollTo().assertIsDisplayed().performClick()
     assertTrue(notificationsOpened)
-    composeTestRule.onNodeWithTag("me_menu_community").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("settings_hub_watch_history").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("Local Video", useUnmergedTree = true).assertIsDisplayed()
+    composeTestRule.onNodeWithTag("settings_hub_community").performScrollTo().assertIsDisplayed()
   }
 
   @Test

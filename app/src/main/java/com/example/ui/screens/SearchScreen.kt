@@ -87,6 +87,9 @@ fun SearchScreen(
   onClearRecentSearches: () -> Unit = {},
   onResetAllFilters: () -> Unit = {},
   gridState: LazyGridState = rememberLazyGridState(),
+  likedMovieIds: Set<String> = emptySet(),
+  onToggleLike: ((Movie) -> Unit)? = null,
+  onReportIssue: ((Movie) -> Unit)? = null,
 ) {
   val keyboardController = LocalSoftwareKeyboardController.current
   val focusManager = LocalFocusManager.current
@@ -465,6 +468,9 @@ fun SearchScreen(
               savedEntry = savedLibraryMap[movie.id],
               onClick = { onOpenMovie(movie) },
               onToggleWatchlist = { onToggleWatchlist(movie) },
+              isLiked = likedMovieIds.contains(movie.id),
+              onToggleLike = onToggleLike?.let { cb -> { cb(movie) } },
+              onReportIssue = onReportIssue?.let { cb -> { cb(movie) } },
               compact = true,
             )
           }

@@ -5,6 +5,8 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,32 +17,43 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -51,6 +64,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -67,6 +81,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -87,20 +103,35 @@ import com.example.data.cache.MediaResourceCacheManager
 import com.example.data.download.StreamDownloadManager
 import com.example.data.settings.AppSettings
 import com.example.data.settings.AppThemeMode
+import com.example.data.settings.ContinueWatchingEntry
 import com.example.data.settings.DownloadMode
 import com.example.data.settings.DownloadStorageLocation
 import com.example.notifications.DecanNotificationManager
+import com.example.ui.components.MoviePosterImage
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CobaltBlue
 import com.example.ui.theme.CoralRose
 import com.example.ui.theme.MintEmerald
 import com.example.ui.theme.OceanSky
 import com.example.ui.theme.VioletIndigo
+import com.example.ui.viewmodel.LibraryFilter
 import com.example.util.AppCrashLogStore
 import com.example.util.UrlValidator
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private const val SETTINGS_WHATSAPP_GROUP_URL = "https://chat.whatsapp.com/GEIVBf7Mx21EBqZn2FOaHF"
+private val RAW_HEX_ID_REGEX = Regex("^[0-9a-fA-F]{16,}(\\.[a-zA-Z0-9]{2,4})?$")
+
+internal fun formatHistoryTitle(rawTitle: String): String {
+  val trimmed = rawTitle.trim()
+  return if (trimmed.isBlank() || RAW_HEX_ID_REGEX.matches(trimmed)) {
+    "Local Video"
+  } else {
+    trimmed
+  }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -139,6 +170,12 @@ fun SettingsScreen(
   isAdmin: Boolean = false,
   onOpenAdminConsole: () -> Unit = {},
   onOpenHelpSupport: () -> Unit = {},
+  savedLikesCount: Int = 0,
+  continueWatching: List<ContinueWatchingEntry> = emptyList(),
+  unreadNotifications: Int = 0,
+  onOpenLibraryFilter: (LibraryFilter) -> Unit = {},
+  onResumeContinueWatching: (ContinueWatchingEntry) -> Unit = {},
+  onOpenNotifications: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -451,6 +488,93 @@ fun SettingsScreen(
               )
             }
           }
+        }
+      }
+    }
+
+    // Moved Library Hub Menu Card (My List / My Likes / Watch History / Messages / Community)
+    item {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth().testTag("settings_library_hub_card"),
+      ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+          SettingsHubRow(
+            icon = Icons.Filled.Bookmarks,
+            title = "My List",
+            countLabel = savedWatchlistCount.toString(),
+            iconTint = MintEmerald,
+            onClick = { onOpenLibraryFilter(LibraryFilter.WATCHLIST) },
+            testTag = "settings_hub_my_list",
+          )
+          HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+          )
+          SettingsHubRow(
+            icon = Icons.Filled.ThumbUp,
+            title = "My Likes",
+            countLabel = savedLikesCount.toString(),
+            iconTint = CoralRose,
+            onClick = { onOpenLibraryFilter(LibraryFilter.FAVORITES) },
+            testTag = "settings_hub_my_likes",
+          )
+          HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+          )
+          SettingsHubRow(
+            icon = Icons.Filled.History,
+            title = "Watch History",
+            countLabel = continueWatching.size.toString(),
+            iconTint = CobaltBlue,
+            onClick = { onOpenLibraryFilter(LibraryFilter.WATCHING) },
+            testTag = "settings_hub_watch_history",
+          )
+          if (continueWatching.isNotEmpty()) {
+            LazyRow(
+              contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 14.dp),
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              items(continueWatching, key = { "settings_cw_${it.movieId}" }) { cw ->
+                SettingsHistoryMiniCard(
+                  entry = cw,
+                  onClick = { onResumeContinueWatching(cw) },
+                )
+              }
+            }
+          }
+          HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+          )
+          SettingsHubRow(
+            icon = Icons.Filled.Notifications,
+            title = "Messages",
+            countLabel = if (unreadNotifications > 0) unreadNotifications.toString() else null,
+            iconTint = AmberGold,
+            badgeHighlight = unreadNotifications > 0,
+            onClick = onOpenNotifications,
+            testTag = "settings_hub_messages",
+          )
+          HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+          )
+          SettingsHubRow(
+            icon = Icons.Filled.Groups,
+            title = "Community",
+            countLabel = "WhatsApp",
+            iconTint = MintEmerald,
+            onClick = {
+              UrlValidator.openExternalUrl(
+                context = context,
+                rawUrl = SETTINGS_WHATSAPP_GROUP_URL,
+              ).onFailure { onNotify("Unable to open community link") }
+            },
+            testTag = "settings_hub_community",
+          )
         }
       }
     }
@@ -1199,5 +1323,149 @@ private fun CacheBreakdownRow(
         Text("Clear", style = MaterialTheme.typography.labelMedium)
       }
     }
+  }
+}
+
+@Composable
+private fun SettingsHubRow(
+  icon: ImageVector,
+  title: String,
+  countLabel: String? = null,
+  iconTint: Color = Color(0xFFD6DBE4),
+  badgeHighlight: Boolean = false,
+  onClick: () -> Unit,
+  testTag: String,
+) {
+  Row(
+    modifier =
+      Modifier.fillMaxWidth()
+        .minimumInteractiveComponentSize()
+        .clickable(onClick = onClick)
+        .padding(horizontal = 14.dp, vertical = 14.dp)
+        .testTag(testTag),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.SpaceBetween,
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+      modifier = Modifier.weight(1f),
+    ) {
+      Surface(
+        color = iconTint.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.size(32.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = icon,
+            contentDescription = title,
+            tint = iconTint,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+      Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      if (!countLabel.isNullOrBlank()) {
+        if (badgeHighlight) {
+          Surface(
+            color = MaterialTheme.colorScheme.primary,
+            shape = CircleShape,
+          ) {
+            Text(
+              text = countLabel,
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = MaterialTheme.colorScheme.onPrimary,
+              modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            )
+          }
+        } else {
+          Text(
+            text = countLabel,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+      Icon(
+        imageVector = Icons.Filled.ChevronRight,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.size(18.dp),
+      )
+    }
+  }
+}
+
+@Composable
+private fun SettingsHistoryMiniCard(
+  entry: ContinueWatchingEntry,
+  onClick: () -> Unit,
+) {
+  val cleanTitle = formatHistoryTitle(entry.title)
+  Column(
+    modifier =
+      Modifier.width(126.dp)
+        .clip(RoundedCornerShape(8.dp))
+        .clickable(onClick = onClick),
+    verticalArrangement = Arrangement.spacedBy(5.dp),
+  ) {
+    Box(
+      modifier =
+        Modifier.width(126.dp)
+          .height(72.dp)
+          .clip(RoundedCornerShape(8.dp))
+          .background(Color(0xFF1D212A)),
+    ) {
+      if (entry.posterUrl.isNotBlank()) {
+        MoviePosterImage(
+          imageUrl = entry.posterUrl,
+          contentDescription = cleanTitle,
+          modifier = Modifier.fillMaxSize(),
+        )
+      }
+      Box(
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Filled.PlayArrow,
+          contentDescription = null,
+          tint = Color.White.copy(alpha = 0.92f),
+          modifier = Modifier.size(22.dp),
+        )
+      }
+      if (entry.progressFraction > 0.01f) {
+        LinearProgressIndicator(
+          progress = { entry.progressFraction },
+          color = MaterialTheme.colorScheme.primary,
+          trackColor = Color.White.copy(alpha = 0.25f),
+          modifier =
+            Modifier.align(Alignment.BottomCenter)
+              .fillMaxWidth()
+              .height(2.5.dp),
+        )
+      }
+    }
+    Text(
+      text =
+        if (entry.season > 0 && entry.episode > 0) "$cleanTitle S${entry.season}E${entry.episode}"
+        else cleanTitle,
+      style = MaterialTheme.typography.labelSmall,
+      color = MaterialTheme.colorScheme.onSurface,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
   }
 }

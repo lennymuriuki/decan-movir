@@ -104,7 +104,7 @@ class SearchViewModel(
     }
     searchJob =
       viewModelScope.launch {
-        delay(180L)
+        delay(300L)
         executeSearch(newQuery)
       }
   }

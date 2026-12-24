@@ -129,6 +129,9 @@ fun DiscoverScreen(
   onOpenSettings: () -> Unit,
   modifier: Modifier = Modifier,
   onOpenSearch: () -> Unit = {},
+  likedMovieIds: Set<String> = emptySet(),
+  onToggleLike: ((Movie) -> Unit)? = null,
+  onReportIssue: ((Movie) -> Unit)? = null,
 ) {
   val context = LocalContext.current
   if (uiState.isLoading && uiState.allMovies.isEmpty()) {
@@ -854,6 +857,9 @@ fun DiscoverScreen(
                       savedEntry = savedLibraryMap[movie.id],
                       onClick = { onOpenMovie(movie) },
                       onToggleWatchlist = { onToggleWatchlist(movie) },
+                      isLiked = likedMovieIds.contains(movie.id),
+                      onToggleLike = onToggleLike?.let { cb -> { cb(movie) } },
+                      onReportIssue = onReportIssue?.let { cb -> { cb(movie) } },
                       rankOverride = rankBadge,
                       compact = true,
                       reducedMotion = reducedMotion,
@@ -948,6 +954,9 @@ fun DiscoverScreen(
                   savedLibraryMap = savedLibraryMap,
                   onOpenMovie = onOpenMovie,
                   onToggleWatchlist = onToggleWatchlist,
+                  likedMovieIds = likedMovieIds,
+                  onToggleLike = onToggleLike,
+                  onReportIssue = onReportIssue,
                   onSeeAll = { onSelectMediaFilter(MediaFilter.RANKINGS) },
                 )
               }
@@ -980,6 +989,9 @@ fun DiscoverScreen(
                     savedLibraryMap = savedLibraryMap,
                     onOpenMovie = onOpenMovie,
                     onToggleWatchlist = onToggleWatchlist,
+                    likedMovieIds = likedMovieIds,
+                    onToggleLike = onToggleLike,
+                    onReportIssue = onReportIssue,
                   )
                 }
               }
@@ -997,6 +1009,9 @@ fun DiscoverScreen(
                   savedLibraryMap = savedLibraryMap,
                   onOpenMovie = onOpenMovie,
                   onToggleWatchlist = onToggleWatchlist,
+                  likedMovieIds = likedMovieIds,
+                  onToggleLike = onToggleLike,
+                  onReportIssue = onReportIssue,
                 )
               }
             }
@@ -1013,6 +1028,9 @@ fun DiscoverScreen(
                   savedLibraryMap = savedLibraryMap,
                   onOpenMovie = onOpenMovie,
                   onToggleWatchlist = onToggleWatchlist,
+                  likedMovieIds = likedMovieIds,
+                  onToggleLike = onToggleLike,
+                  onReportIssue = onReportIssue,
                   onSeeAll = { onSelectMediaFilter(MediaFilter.ANIME) },
                 )
               }
@@ -1029,6 +1047,9 @@ fun DiscoverScreen(
                 savedLibraryMap = savedLibraryMap,
                 onOpenMovie = onOpenMovie,
                 onToggleWatchlist = onToggleWatchlist,
+                likedMovieIds = likedMovieIds,
+                onToggleLike = onToggleLike,
+                onReportIssue = onReportIssue,
               )
             }
           }
@@ -1142,6 +1163,9 @@ private fun DiscoverHorizontalSection(
   savedLibraryMap: Map<String, SavedMovieEntry>,
   onOpenMovie: (Movie) -> Unit,
   onToggleWatchlist: (Movie) -> Unit,
+  likedMovieIds: Set<String> = emptySet(),
+  onToggleLike: ((Movie) -> Unit)? = null,
+  onReportIssue: ((Movie) -> Unit)? = null,
   onSeeAll: (() -> Unit)? = null,
 ) {
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1177,6 +1201,9 @@ private fun DiscoverHorizontalSection(
           savedEntry = savedLibraryMap[movie.id],
           onClick = { onOpenMovie(movie) },
           onToggleWatchlist = { onToggleWatchlist(movie) },
+          isLiked = likedMovieIds.contains(movie.id),
+          onToggleLike = onToggleLike?.let { cb -> { cb(movie) } },
+          onReportIssue = onReportIssue?.let { cb -> { cb(movie) } },
           rankOverride = if (showRankBadge) (movie.rankPosition ?: (index + 1)) else null,
           compact = true,
           reducedMotion = reducedMotion,
@@ -1385,7 +1412,7 @@ private fun ContinueWatchingCard(
       )
       Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
-          text = entry.title,
+          text = formatHistoryTitle(entry.title),
           style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
           color = MaterialTheme.colorScheme.onSurface,
           maxLines = 1,

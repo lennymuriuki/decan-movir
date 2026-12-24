@@ -98,12 +98,19 @@ object MediaResourceCacheManager {
       val httpCache = Cache(File(rootCacheDir, "http_cache"), httpDiskBytes)
       activeHttpCache = httpCache
 
+      val imgDispatcher =
+        okhttp3.Dispatcher().apply {
+          maxRequests = 48
+          maxRequestsPerHost = 20
+        }
       val okHttpClient =
         DecanApplication.sharedHttpClient
           .newBuilder()
+          .dispatcher(imgDispatcher)
           .cache(httpCache)
-          .connectTimeout(10, TimeUnit.SECONDS)
-          .readTimeout(15, TimeUnit.SECONDS)
+          .connectTimeout(6, TimeUnit.SECONDS)
+          .readTimeout(10, TimeUnit.SECONDS)
+          .retryOnConnectionFailure(true)
           .build()
 
       val loader =

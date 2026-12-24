@@ -54,11 +54,17 @@ class DecanApplication : Application() {
      * so networking layers avoid duplicating threads and socket pools.
      */
     val sharedHttpClient: OkHttpClient by lazy {
+      val dispatcher =
+        okhttp3.Dispatcher().apply {
+          maxRequests = 64
+          maxRequestsPerHost = 24
+        }
       OkHttpClient.Builder()
-        .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .dispatcher(dispatcher)
+        .connectionPool(ConnectionPool(16, 3, TimeUnit.MINUTES))
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(14, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
     }

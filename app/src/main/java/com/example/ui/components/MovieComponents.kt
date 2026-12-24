@@ -104,6 +104,7 @@ fun MoviePosterImage(
   imageUrl: String,
   contentDescription: String?,
   modifier: Modifier = Modifier,
+  highRes: Boolean = false,
 ) {
   val context = LocalContext.current
   if (imageUrl.isBlank()) {
@@ -114,19 +115,27 @@ fun MoviePosterImage(
       modifier = modifier,
     )
   } else {
+    val loadingPlaceholder = remember {
+      androidx.compose.ui.graphics.painter.ColorPainter(Color(0xFF1A1F2B))
+    }
     val fallbackPainter = painterResource(id = R.drawable.img_hero_fallback)
     val lowRam = remember(context) { DecanApplication.isLowRamDevice(context) }
     AsyncImage(
       model =
         ImageRequest.Builder(context)
           .data(imageUrl)
-          .crossfade(!lowRam)
+          .apply {
+            if (!highRes) {
+              size(360, 540)
+            }
+          }
+          .crossfade(if (lowRam) 0 else 150)
           .precision(Precision.INEXACT)
-          .allowRgb565(lowRam)
+          .allowRgb565(true)
           .build(),
-      placeholder = fallbackPainter,
+      placeholder = loadingPlaceholder,
       error = fallbackPainter,
-      fallback = fallbackPainter,
+      fallback = loadingPlaceholder,
       contentDescription = contentDescription,
       contentScale = ContentScale.Crop,
       modifier = modifier,
@@ -546,6 +555,7 @@ fun HeroSpotlightCard(
       MoviePosterImage(
         imageUrl = movie.backdropUrl.ifBlank { movie.posterUrl },
         contentDescription = movie.title,
+        highRes = true,
         modifier = Modifier.fillMaxSize(),
       )
 

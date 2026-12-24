@@ -536,7 +536,7 @@ fun MediaPlayerScreen(
     loadSubtitlesForEpisode(resolvedSubs)
     isLoadingMedia = false
     if (preferred == null && movie?.previewUrl.isNullOrBlank()) {
-      playerError = "Stream unavailable right now."
+      playerError = "Stream unavailable — tap Retry or check your connection."
     }
   }
 
@@ -1457,7 +1457,13 @@ fun MediaPlayerScreen(
               FilledTonalButton(
                 onClick = {
                   scope.launch {
-                    resolveEpisodeOrMovieStreams(sid, selectedSeason, selectedEpisode, movie?.detailPath)
+                    resolveEpisodeOrMovieStreams(
+                      sid = sid,
+                      se = selectedSeason,
+                      ep = selectedEpisode,
+                      detailPath = movie?.detailPath,
+                      forceRefresh = true,
+                    )
                   }
                 }
               ) { Text("Retry") }

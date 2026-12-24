@@ -31,9 +31,30 @@ class MovieBoxEngine(
   private val streamIdCache = ConcurrentHashMap<String, String>()
   private val detailPathCache = ConcurrentHashMap<String, String>()
   private val captionsCache = ConcurrentHashMap<String, List<MovieBoxSubtitle>>()
+  private val hostBlockedUntilMs = ConcurrentHashMap<String, Long>()
   @Volatile private var bearerToken: String? = null
   @Volatile private var webBearerToken: String? = null
   @Volatile private var nativeBlockedUntilMs: Long = 0L
+  @Volatile private var searchWebCooldownUntilMs: Long = 0L
+
+  private fun isHostBlocked(domain: String): Boolean {
+    val until = hostBlockedUntilMs[domain] ?: return false
+    return System.currentTimeMillis() < until
+  }
+
+  private fun markHostBlocked(domain: String, cooldownMs: Long = HOST_COOLDOWN_MS) {
+    hostBlockedUntilMs[domain] = System.currentTimeMillis() + cooldownMs
+  }
+
+  private fun refererOriginForDomain(domain: String): String =
+    if (domain.contains("aoneroom.com", ignoreCase = true)) "https://moviebox.ph" else domain
+
+  private fun cleanTitleForSlugSearch(raw: String): String =
+    raw
+      .replace(Regex("\\[[^\\]]*]"), " ")
+      .replace(Regex("\\((?:19|20)\\d{2}\\)|\\([^)]*(?:dub|sub|eng|hindi|cam|hd)[^)]*\\)", RegexOption.IGNORE_CASE), " ")
+      .replace(Regex("\\s+"), " ")
+      .trim()
 
   private fun captureWebTokenFromHeader(xUserHeader: String?) {
     if (xUserHeader.isNullOrBlank()) return
@@ -503,6 +524,8 @@ class MovieBoxEngine(
 
     return withContext(Dispatchers.IO) {
       for (domain in WORKING_WEB_DOMAINS) {
+        if (isHostBlocked(domain)) continue
+        val refOrigin = refererOriginForDomain(domain)
         val parsed =
           runCatching {
             val url = "$domain/wefeed-h5api-bff/subject/detail-rec?subjectId=$subjectId&page=$page&perPage=$perPage"
@@ -511,10 +534,14 @@ class MovieBoxEngine(
                 .url(url)
                 .get()
                 .addHeader("User-Agent", MovieBoxCrypto.WEB_USER_AGENT)
-                .addHeader("Referer", "$domain/")
+                .addHeader("Referer", "$refOrigin/")
                 .addHeader("Accept", "application/json")
                 .build()
             client.newCall(req).execute().use { resp ->
+              if (resp.code == 403 || resp.code == 404) {
+                markHostBlocked(domain)
+                return@use emptyList()
+              }
               if (!resp.isSuccessful) return@use emptyList()
               val root = safeParseJsonObject(resp.body?.string().orEmpty()) ?: return@use emptyList()
               val data = root.optJSONObject("data") ?: JSONObject()
@@ -606,6 +633,9 @@ class MovieBoxEngine(
     retryAuth: Boolean = true,
   ): List<Movie> =
     withContext(Dispatchers.IO) {
+      if (System.currentTimeMillis() < searchWebCooldownUntilMs) {
+        return@withContext emptyList()
+      }
       val webToken = bootstrapWebToken(force = false)
       val payload =
         JSONObject().apply {
@@ -615,14 +645,14 @@ class MovieBoxEngine(
           put("subjectType", 0)
         }
       val endpoints =
-        listOf(
-          "$API_BASE/subject/search" to "https://moviebox.ph",
-          "https://123moviesfree.club/wefeed-h5api-bff/subject/search" to "https://123moviesfree.club",
-          "https://netnaija.film/wefeed-h5api-bff/subject/search" to "https://netnaija.film",
-          "https://movieboxhd.net/wefeed-h5api-bff/subject/search" to "https://movieboxhd.net",
-        )
+        WORKING_WEB_DOMAINS.map { domain ->
+          "$domain/wefeed-h5api-bff/subject/search" to refererOriginForDomain(domain)
+        }
       var needsTokenRetry = false
+      var badRequestCount = 0
       for ((url, origin) in endpoints) {
+        val hostDomain = url.substringBefore("/wefeed-")
+        if (isHostBlocked(hostDomain)) continue
         val parsed =
           runCatching {
             val req =
@@ -637,7 +667,6 @@ class MovieBoxEngine(
                 .addHeader("Accept", "application/json")
                 .addHeader("x-client-info", """{"timezone":"UTC"}""")
                 .addHeader("x-request-lang", "en")
-                .addHeader("x-source", "moviebox")
                 .apply {
                   if (webToken.isNotBlank()) addHeader("Authorization", "Bearer $webToken")
                 }
@@ -646,7 +675,15 @@ class MovieBoxEngine(
               captureWebTokenFromHeader(resp.header("x-user"))
               val bodyStr = resp.body?.string().orEmpty()
               if (!resp.isSuccessful) {
-                if ((resp.code == 400 || resp.code == 401) && bodyStr.contains("invalid token", true)) {
+                if (resp.code == 403 || resp.code == 404) {
+                  markHostBlocked(hostDomain)
+                }
+                if (resp.code == 400) {
+                  badRequestCount++
+                }
+                if ((resp.code == 400 || resp.code == 401 || resp.code == 403) &&
+                  (bodyStr.contains("invalid token", true) || bodyStr.contains("token", true))
+                ) {
                   needsTokenRetry = true
                 }
                 logApiFailure("web/search", resp.code, origin)
@@ -656,12 +693,18 @@ class MovieBoxEngine(
                 parseSearchResultsJson(json)
               }
             }
-          }.getOrDefault(emptyList())
+          }.getOrElse { err ->
+            if (err is java.net.UnknownHostException) markHostBlocked(hostDomain)
+            emptyList()
+          }
         if (parsed.isNotEmpty()) return@withContext parsed
       }
       if (needsTokenRetry && retryAuth) {
         bootstrapWebToken(force = true)
         return@withContext searchWeb(query, page, perPage, retryAuth = false)
+      }
+      if (badRequestCount >= 2 && !retryAuth) {
+        searchWebCooldownUntilMs = System.currentTimeMillis() + SEARCH_BAD_REQ_COOLDOWN_MS
       }
       emptyList()
     }
@@ -734,7 +777,6 @@ class MovieBoxEngine(
                 .addHeader("Origin", origin)
                 .addHeader("Accept", "application/json")
                 .addHeader("x-request-lang", "en")
-                .addHeader("x-source", "moviebox")
                 .apply {
                   if (webToken.isNotBlank()) addHeader("Authorization", "Bearer $webToken")
                 }
@@ -858,37 +900,58 @@ class MovieBoxEngine(
       if (nativeDetail != null) return nativeDetail
     }
 
-    // Verified live web fallback: GET /wefeed-h5api-bff/detail?detailPath=<slug>
+    // Verified live web fallback: GET /wefeed-h5api-bff/detail?detailPath=<slug> (or ?subjectId=<id>)
     val slug = (detailPathOverride ?: detailPathCache[subjectId]).orEmpty().trim()
-    if (slug.isBlank()) throw IllegalStateException("Title unavailable")
-    val encodedSlug = URLEncoder.encode(slug, "UTF-8")
+    val queryParam =
+      if (slug.isNotBlank()) "detailPath=${URLEncoder.encode(slug, "UTF-8")}"
+      else "subjectId=${URLEncoder.encode(subjectId, "UTF-8")}"
+    val webToken = bootstrapWebToken(force = false)
     return withContext(Dispatchers.IO) {
       for (domain in WORKING_WEB_DOMAINS) {
+        if (isHostBlocked(domain)) continue
+        val refOrigin = refererOriginForDomain(domain)
         val parsed =
           runCatching {
-            val url = "$domain/wefeed-h5api-bff/detail?detailPath=$encodedSlug"
+            val url = "$domain/wefeed-h5api-bff/detail?$queryParam"
+            val referer =
+              if (slug.isNotBlank()) "$refOrigin/movies/${URLEncoder.encode(slug, "UTF-8")}"
+              else "$refOrigin/"
             val req =
               Request.Builder()
                 .url(url)
                 .get()
                 .addHeader("User-Agent", MovieBoxCrypto.WEB_USER_AGENT)
-                .addHeader("Referer", "$domain/movies/$encodedSlug")
+                .addHeader("Referer", referer)
                 .addHeader("Accept", "application/json")
+                .addHeader("x-client-info", """{"timezone":"UTC"}""")
+                .addHeader("x-request-lang", "en")
+                .apply {
+                  if (webToken.isNotBlank()) addHeader("Authorization", "Bearer $webToken")
+                }
                 .build()
             client.newCall(req).execute().use { resp ->
+              captureWebTokenFromHeader(resp.header("x-user"))
               if (!resp.isSuccessful) {
+                if (resp.code == 403 || resp.code == 404) {
+                  markHostBlocked(domain)
+                }
                 logApiFailure("web/detail", resp.code, domain)
                 return@use null
               }
               val root = safeParseJsonObject(resp.body?.string().orEmpty()) ?: return@use null
               parseWebDetailJson(root, fallbackSubjectId = subjectId, fallbackDetailPath = slug)
             }
-          }.getOrNull()
+          }.getOrElse { err ->
+            if (err is java.net.UnknownHostException) markHostBlocked(domain)
+            null
+          }
         if (parsed != null) return@withContext parsed
       }
-      val htmlDetail =
-        runCatching { fetchDetailsFromHtml(subjectId = subjectId, detailPath = slug) }.getOrNull()
-      if (htmlDetail != null) return@withContext htmlDetail
+      if (slug.isNotBlank()) {
+        val htmlDetail =
+          runCatching { fetchDetailsFromHtml(subjectId = subjectId, detailPath = slug) }.getOrNull()
+        if (htmlDetail != null) return@withContext htmlDetail
+      }
       throw IllegalStateException("Title unavailable")
     }
   }
@@ -1075,13 +1138,18 @@ class MovieBoxEngine(
       else async {
         val fromDetail = runCatching { getDetails(subjectId).detailPath }.getOrDefault("")
         if (fromDetail.isNotBlank()) return@async fromDetail
-        val hint = titleHint?.trim().orEmpty()
-        if (hint.isNotBlank()) {
+        val rawHint = titleHint?.trim().orEmpty()
+        val cleanedHint = cleanTitleForSlugSearch(rawHint)
+        val hintQueries = listOf(cleanedHint, rawHint).filter { it.isNotBlank() }.distinct()
+        for (hint in hintQueries) {
           val matches = runCatching { search(hint, page = 1, perPage = 8) }.getOrDefault(emptyList())
           val best =
             matches.firstOrNull { it.subjectId == subjectId && !it.detailPath.isNullOrBlank() }
-              ?: matches.firstOrNull { !it.detailPath.isNullOrBlank() && it.title.equals(hint, true) }
-          return@async best?.detailPath.orEmpty()
+              ?: matches.firstOrNull {
+                !it.detailPath.isNullOrBlank() &&
+                  cleanTitleForSlugSearch(it.title).equals(cleanedHint, true)
+              }
+          if (!best?.detailPath.isNullOrBlank()) return@async best!!.detailPath!!
         }
         ""
       }
@@ -1103,17 +1171,17 @@ class MovieBoxEngine(
 
     val webDeferred = async {
       val resolvedDetailPath = knownDetailPath ?: detailPathDeferred?.await().orEmpty()
-      if (resolvedDetailPath.isBlank()) {
-        logApiFailure("web/download", 0, "missing detailPath for subjectId=$subjectId")
-        return@async emptyList()
+      if (resolvedDetailPath.isNotBlank()) {
+        detailPathCache[subjectId] = resolvedDetailPath
       }
-      detailPathCache[subjectId] = resolvedDetailPath
-      val webToken = tokenDeferred.await()
-      val encodedDetailPath = URLEncoder.encode(resolvedDetailPath, "UTF-8")
+      var webToken = tokenDeferred.await()
+      val encodedDetailPath =
+        if (resolvedDetailPath.isNotBlank()) URLEncoder.encode(resolvedDetailPath, "UTF-8") else ""
       val accumulated = mutableListOf<MovieBoxStream>()
 
       // Verified live working endpoint: /wefeed-h5api-bff/subject/download returns signed direct MP4s + captions
       for (domain in STREAM_WEB_DOMAINS) {
+        if (isHostBlocked(domain)) continue
         val (hasDirect, items) =
           withContext(Dispatchers.IO) {
             queryWebDownloadsFromDomain(
@@ -1132,9 +1200,34 @@ class MovieBoxEngine(
         if (hasDirect) break
       }
 
-      // Secondary fallback to legacy /subject/play in case upstream re-enables it
+      // Retry once with a freshly bootstrapped web token if all hosts failed
       if (accumulated.none { it.isPlayableDirect }) {
-        for (wave in WORKING_WEB_DOMAINS.chunked(3)) {
+        val freshToken = runCatching { bootstrapWebToken(force = true) }.getOrDefault("")
+        if (freshToken.isNotBlank() && freshToken != webToken) {
+          webToken = freshToken
+          for (domain in STREAM_WEB_DOMAINS) {
+            if (isHostBlocked(domain)) continue
+            val (hasDirect, items) =
+              withContext(Dispatchers.IO) {
+                queryWebDownloadsFromDomain(
+                  domain = domain,
+                  subjectId = subjectId,
+                  season = season,
+                  episode = episode,
+                  resolvedDetailPath = resolvedDetailPath,
+                  encodedDetailPath = encodedDetailPath,
+                  webToken = webToken,
+                )
+              }
+            if (items.isNotEmpty()) accumulated.addAll(items)
+            if (hasDirect) break
+          }
+        }
+      }
+
+      // Secondary fallback to legacy /subject/play in case upstream re-enables it
+      if (accumulated.none { it.isPlayableDirect } && resolvedDetailPath.isNotBlank()) {
+        for (wave in WORKING_WEB_DOMAINS.filterNot(::isHostBlocked).chunked(3)) {
           val waveResults =
             wave.map { domain ->
               async(Dispatchers.IO) {
@@ -1176,11 +1269,17 @@ class MovieBoxEngine(
     encodedDetailPath: String,
     webToken: String,
   ): Pair<Boolean, List<MovieBoxStream>> {
+    val refOrigin = refererOriginForDomain(domain)
+    val detailSuffix = if (encodedDetailPath.isNotBlank()) "&detailPath=$encodedDetailPath" else ""
     val url =
       "$domain/wefeed-h5api-bff/subject/download?" +
-        "subjectId=$subjectId&se=$season&ep=$episode&detailPath=$encodedDetailPath"
+        "subjectId=$subjectId&se=$season&ep=$episode$detailSuffix"
     val referer =
-      "$domain/movies/$resolvedDetailPath?id=$subjectId&type=/movie/detail&detailSe=&detailEp=&lang=en"
+      if (resolvedDetailPath.isNotBlank()) {
+        "$refOrigin/movies/$resolvedDetailPath?id=$subjectId&type=/movie/detail&detailSe=&detailEp=&lang=en"
+      } else {
+        "$refOrigin/"
+      }
     val req =
       Request.Builder()
         .url(url)
@@ -1197,6 +1296,9 @@ class MovieBoxEngine(
       client.newCall(req).execute().use { resp ->
         captureWebTokenFromHeader(resp.header("x-user"))
         if (!resp.isSuccessful) {
+          if (resp.code == 403 || resp.code == 404) {
+            markHostBlocked(domain)
+          }
           logApiFailure("web/download", resp.code, domain)
           return@use false to emptyList()
         }
@@ -1205,9 +1307,12 @@ class MovieBoxEngine(
           logApiFailure("web/download", resp.code, "$domain non-JSON")
           return@use false to emptyList()
         }
-        parseWebDownloadsJson(domain, root, subjectId, season, episode)
+        parseWebDownloadsJson(refOrigin, root, subjectId, season, episode)
       }
     }.getOrElse { err ->
+      if (err is java.net.UnknownHostException) {
+        markHostBlocked(domain)
+      }
       logApiFailure("web/download", 0, "$domain ${err::class.java.simpleName}")
       false to emptyList()
     }
@@ -1763,20 +1868,25 @@ class MovieBoxEngine(
     private const val BOOTSTRAP_URL =
       "$BOOTSTRAP_HOST/wefeed-mobile-bff/tab/ranking-list?tabId=0&categoryType=4516404531735022304&page=1&perPage=1"
     private const val NATIVE_BACKOFF_MS = 5 * 60_000L
+    private const val HOST_COOLDOWN_MS = 3 * 60_000L
+    private const val SEARCH_BAD_REQ_COOLDOWN_MS = 60_000L
 
-    // Verified live working domains (dead moviebox.ng, HTML-only sflix.film, and 403 PLAY_V2_REQUIRED hosts removed)
+    // Prioritize official API clusters first, with mirror fallbacks
     private val WORKING_WEB_DOMAINS =
       listOf(
+        "https://h5-api.aoneroom.com",
+        "https://api6.aoneroom.com",
         "https://123moviesfree.club",
         "https://netnaija.film",
         "https://movieboxhd.net",
       )
 
-    // Verified live HTTP 200 hosts for /wefeed-h5api-bff/subject/download
+    // Prioritize official API clusters first for /wefeed-h5api-bff/subject/download
     private val STREAM_WEB_DOMAINS =
       listOf(
-        "https://123moviesfree.club",
         "https://h5-api.aoneroom.com",
+        "https://api6.aoneroom.com",
+        "https://123moviesfree.club",
         "https://netnaija.film",
         "https://movieboxhd.net",
       )
@@ -1784,8 +1894,8 @@ class MovieBoxEngine(
     fun createDefaultClient(): OkHttpClient =
       com.example.DecanApplication.sharedHttpClient
         .newBuilder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
         .followRedirects(true)
         .retryOnConnectionFailure(true)
         .build()

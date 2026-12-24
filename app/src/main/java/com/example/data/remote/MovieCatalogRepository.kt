@@ -1078,15 +1078,19 @@ class MovieCatalogRepository(
       val mboxDeferred =
         if (sourceProvider.isEnabled) {
           async {
-            runCatching { sourceProvider.search(cleanQuery, page = 1, perPage = 28) }
-              .getOrDefault(emptyList())
+            withTimeoutOrNull(4000L) {
+              runCatching { sourceProvider.search(cleanQuery, page = 1, perPage = 28) }
+                .getOrDefault(emptyList())
+            }.orEmpty()
           }
         } else null
       val suggestDeferred =
         if (sourceProvider.isEnabled) {
           async {
-            runCatching { sourceProvider.searchSuggestFull(cleanQuery) }
-              .getOrDefault(emptyList<MovieBoxSuggestion>() to emptyList())
+            withTimeoutOrNull(3500L) {
+              runCatching { sourceProvider.searchSuggestFull(cleanQuery) }
+                .getOrDefault(emptyList<MovieBoxSuggestion>() to emptyList())
+            } ?: (emptyList<MovieBoxSuggestion>() to emptyList())
           }
         } else null
       val itunesDeferred = async {
