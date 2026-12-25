@@ -215,6 +215,10 @@ fun DecanApp(
 
   var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
 
+  LaunchedEffect(context) {
+    runCatching { AdminRepository(context).loadContentSources() }
+  }
+
   DisposableEffect(Unit) {
     val listener = FirebaseAuth.AuthStateListener { auth -> currentUser = auth.currentUser }
     Firebase.auth.addAuthStateListener(listener)

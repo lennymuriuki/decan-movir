@@ -47,8 +47,20 @@ class MovieBoxEngine(
     hostBlockedUntilMs[domain] = System.currentTimeMillis() + cooldownMs
   }
 
-  private fun refererOriginForDomain(domain: String): String =
-    if (domain.contains("aoneroom.com", ignoreCase = true)) "https://moviebox.ph" else domain
+  private fun activeWebDomains(): List<String> =
+    com.example.data.admin.ContentSourceRegistry.activeWebDomains()
+
+  private fun activeStreamDomains(): List<String> =
+    com.example.data.admin.ContentSourceRegistry.activeStreamDomains()
+
+  private fun activeNativeBase(): String =
+    com.example.data.admin.ContentSourceRegistry.activeNativeBaseUrl() ?: NATIVE_API_BASE
+
+  private fun refererOriginForDomain(domain: String): String {
+    val configured = com.example.data.admin.ContentSourceRegistry.refererFor(domain)
+    if (!configured.isNullOrBlank()) return configured
+    return if (domain.contains("aoneroom.com", ignoreCase = true)) "https://moviebox.ph" else domain
+  }
 
   private fun cleanTitleForSlugSearch(raw: String): String =
     raw
@@ -71,11 +83,13 @@ class MovieBoxEngine(
       if (!current.isNullOrBlank() && !force) return@withLock current
       withContext(Dispatchers.IO) {
         val urls =
-          listOf(
-            "$API_BASE/home?host=moviebox.ph" to "https://moviebox.ph/",
-            "https://api6.aoneroom.com/wefeed-h5api-bff/home?host=moviebox.ph" to "https://moviebox.ph/",
-            "https://123moviesfree.club/wefeed-h5api-bff/subject/trending?page=1&perPage=1" to "https://123moviesfree.club/",
-          )
+          activeWebDomains().take(3).map { domain ->
+            val ref = refererOriginForDomain(domain)
+            val path =
+              if (domain.contains("aoneroom.com", ignoreCase = true)) "/wefeed-h5api-bff/home?host=moviebox.ph"
+              else "/wefeed-h5api-bff/subject/trending?page=1&perPage=1"
+            "$domain$path" to "$ref/"
+          }
         for ((url, ref) in urls) {
           val grabbed =
             runCatching {
@@ -99,7 +113,8 @@ class MovieBoxEngine(
     }
 
   internal fun isNativeTemporarilyBlocked(): Boolean =
-    System.currentTimeMillis() < nativeBlockedUntilMs
+    !com.example.data.admin.ContentSourceRegistry.isNativeApiEnabled() ||
+      System.currentTimeMillis() < nativeBlockedUntilMs
 
   private fun markNativeBlocked(statusCode: Int) {
     if (statusCode == 403 || statusCode == 404) {
@@ -163,7 +178,7 @@ class MovieBoxEngine(
   ): JSONObject {
     val fullUrl =
       if (pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")) pathOrUrl
-      else "$NATIVE_API_BASE$pathOrUrl"
+      else "${activeNativeBase()}$pathOrUrl"
 
     val token = if (useToken) bootstrapToken(force = false) else null
     val bodyStr = bodyJson?.toString()
@@ -317,7 +332,7 @@ class MovieBoxEngine(
 
     // Verified live web fallback for rankings when native mobile API is geo-blocked (HTTP 403)
     return withContext(Dispatchers.IO) {
-      for (domain in WORKING_WEB_DOMAINS) {
+      for (domain in activeWebDomains()) {
         if (isHostBlocked(domain)) continue
         val refOrigin = refererOriginForDomain(domain)
         val parsed =
@@ -402,7 +417,7 @@ class MovieBoxEngine(
           put("page", page)
           put("perPage", perPage)
         }
-      val hosts = (listOf(API_BASE) + WORKING_WEB_DOMAINS.map { "$it/wefeed-h5api-bff" }).distinct()
+      val hosts = activeWebDomains().map { "$it/wefeed-h5api-bff" }.distinct()
       for (base in hosts) {
         val hostDomain = base.substringBefore("/wefeed-")
         if (isHostBlocked(hostDomain)) continue
@@ -549,7 +564,7 @@ class MovieBoxEngine(
     }
 
     return withContext(Dispatchers.IO) {
-      for (domain in WORKING_WEB_DOMAINS) {
+      for (domain in activeWebDomains()) {
         if (isHostBlocked(domain)) continue
         val refOrigin = refererOriginForDomain(domain)
         val parsed =
@@ -671,7 +686,7 @@ class MovieBoxEngine(
           put("subjectType", 0)
         }
       val endpoints =
-        WORKING_WEB_DOMAINS.map { domain ->
+        activeWebDomains().map { domain ->
           "$domain/wefeed-h5api-bff/subject/search" to refererOriginForDomain(domain)
         }
       var needsTokenRetry = false
@@ -783,7 +798,7 @@ class MovieBoxEngine(
           put("perPage", 12)
         }
       val endpoints =
-        WORKING_WEB_DOMAINS.map { domain ->
+        activeWebDomains().map { domain ->
           "$domain/wefeed-h5api-bff/subject/search-suggest" to refererOriginForDomain(domain)
         }
       var needsTokenRetry = false
@@ -939,7 +954,7 @@ class MovieBoxEngine(
       else "subjectId=${URLEncoder.encode(subjectId, "UTF-8")}"
     val webToken = bootstrapWebToken(force = false)
     return withContext(Dispatchers.IO) {
-      for (domain in WORKING_WEB_DOMAINS) {
+      for (domain in activeWebDomains()) {
         if (isHostBlocked(domain)) continue
         val refOrigin = refererOriginForDomain(domain)
         val parsed =
@@ -990,7 +1005,7 @@ class MovieBoxEngine(
 
   private fun fetchDetailsFromHtml(subjectId: String, detailPath: String): MovieBoxRichDetail? {
     val encodedSlug = URLEncoder.encode(detailPath, "UTF-8")
-    for (domain in STREAM_WEB_DOMAINS) {
+    for (domain in activeStreamDomains()) {
       if (isHostBlocked(domain)) continue
       val refOrigin = refererOriginForDomain(domain)
       val parsed =
@@ -1221,7 +1236,7 @@ class MovieBoxEngine(
       val accumulated = mutableListOf<MovieBoxStream>()
 
       // Verified live working endpoint: /wefeed-h5api-bff/subject/download returns signed direct MP4s + captions
-      for (domain in STREAM_WEB_DOMAINS) {
+      for (domain in activeStreamDomains()) {
         if (isHostBlocked(domain)) continue
         val (hasDirect, items) =
           withContext(Dispatchers.IO) {
@@ -1246,7 +1261,7 @@ class MovieBoxEngine(
         val freshToken = runCatching { bootstrapWebToken(force = true) }.getOrDefault("")
         if (freshToken.isNotBlank() && freshToken != webToken) {
           webToken = freshToken
-          for (domain in STREAM_WEB_DOMAINS) {
+          for (domain in activeStreamDomains()) {
             if (isHostBlocked(domain)) continue
             val (hasDirect, items) =
               withContext(Dispatchers.IO) {
@@ -1263,33 +1278,6 @@ class MovieBoxEngine(
             if (items.isNotEmpty()) accumulated.addAll(items)
             if (hasDirect) break
           }
-        }
-      }
-
-      // Secondary fallback to legacy /subject/play in case upstream re-enables it
-      if (accumulated.none { it.isPlayableDirect } && resolvedDetailPath.isNotBlank()) {
-        for (wave in WORKING_WEB_DOMAINS.filterNot(::isHostBlocked).chunked(3)) {
-          val waveResults =
-            wave.map { domain ->
-              async(Dispatchers.IO) {
-                queryWebStreamsFromDomain(
-                  domain = domain,
-                  subjectId = subjectId,
-                  season = season,
-                  episode = episode,
-                  resolvedDetailPath = resolvedDetailPath,
-                  encodedDetailPath = encodedDetailPath,
-                  token = webToken,
-                )
-              }
-            }
-          var foundDirectInWave = false
-          for (def in waveResults) {
-            val (hasDirect, items) = def.await()
-            if (items.isNotEmpty()) accumulated.addAll(items)
-            if (hasDirect) foundDirectInWave = true
-          }
-          if (foundDirectInWave) break
         }
       }
       accumulated
@@ -1704,7 +1692,7 @@ class MovieBoxEngine(
       val webCaptions =
         withContext(Dispatchers.IO) {
           val encodedDp = URLEncoder.encode(resolvedDetailPath, "UTF-8")
-          for (domain in WORKING_WEB_DOMAINS) {
+          for (domain in activeWebDomains()) {
             if (isHostBlocked(domain)) continue
             val refOrigin = refererOriginForDomain(domain)
             val found =
@@ -1930,25 +1918,16 @@ class MovieBoxEngine(
     private const val HOST_COOLDOWN_MS = 3 * 60_000L
     private const val SEARCH_BAD_REQ_COOLDOWN_MS = 60_000L
 
-    // Prioritize official API clusters first, with mirror fallbacks
+    // Default hosts live in ContentSourceRegistry (movieboxhd.net removed due to persistent HTTP 403).
     private val WORKING_WEB_DOMAINS =
       listOf(
         "https://h5-api.aoneroom.com",
         "https://api6.aoneroom.com",
         "https://123moviesfree.club",
         "https://netnaija.film",
-        "https://movieboxhd.net",
       )
 
-    // Prioritize official API clusters first for /wefeed-h5api-bff/subject/download
-    private val STREAM_WEB_DOMAINS =
-      listOf(
-        "https://h5-api.aoneroom.com",
-        "https://api6.aoneroom.com",
-        "https://123moviesfree.club",
-        "https://netnaija.film",
-        "https://movieboxhd.net",
-      )
+    private val STREAM_WEB_DOMAINS = WORKING_WEB_DOMAINS
 
     fun createDefaultClient(): OkHttpClient =
       com.example.DecanApplication.sharedHttpClient

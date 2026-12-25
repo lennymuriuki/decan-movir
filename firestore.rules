@@ -321,6 +321,41 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(reportId);
     }
 
+    function isValidContentSource(data) {
+      return data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.baseUrl is string && data.baseUrl.size() >= 9 && data.baseUrl.size() <= 300 &&
+             data.baseUrl.matches('^https://[^\\s]+$') &&
+             (!('refererOrigin' in data) || (data.refererOrigin is string && data.refererOrigin.size() <= 300 &&
+               (data.refererOrigin == '' || data.refererOrigin.matches('^https://[^\\s]+$')))) &&
+             data.role in ['WEB_MIRROR', 'STREAM_MIRROR', 'NATIVE_API', 'METADATA_API', 'DIRECT_STREAM'] &&
+             data.priority is int && data.priority >= 0 && data.priority <= 999 &&
+             data.enabled is bool &&
+             (!('authHeaderName' in data) || (data.authHeaderName is string && data.authHeaderName.size() <= 64 &&
+               data.authHeaderName.matches('^[a-zA-Z0-9\\-]*$'))) &&
+             (!('secretKeyRef' in data) || (data.secretKeyRef is string && data.secretKeyRef.size() <= 48 &&
+               data.secretKeyRef.matches('^[A-Za-z0-9_\\.\\-]*$'))) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+             data.updatedBy is string && data.updatedBy == request.auth.uid &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /content_sources/{sourceId} {
+      allow get, list: if true;
+      allow create, update: if isAdmin() &&
+                               isValidId(sourceId) &&
+                               incoming().keys().hasAll([
+                                 'displayName', 'baseUrl', 'role', 'priority',
+                                 'enabled', 'updatedBy', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'displayName', 'baseUrl', 'refererOrigin', 'role',
+                                 'priority', 'enabled', 'authHeaderName', 'secretKeyRef',
+                                 'notes', 'updatedBy', 'updatedAt'
+                               ]) &&
+                               isValidContentSource(incoming());
+      allow delete: if isAdmin() && isValidId(sourceId);
+    }
+
     match /user_roles/{uid} {
       allow get: if isAdmin() || isOwner(uid);
       allow list: if isAdmin();

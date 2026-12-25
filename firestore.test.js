@@ -387,3 +387,67 @@ test("My Watchlist entries: unauthenticated denial, create, favorite toggle, val
       .delete()
   );
 });
+
+test("Content sources: public read, non-admin write denial, admin CRUD, and validation", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const adminDb = testEnv.authenticatedContext("admin_uid_1", {
+    email: "lennymuriuki4@gmail.com",
+    email_verified: true,
+  }).firestore();
+
+  const sourcePayload = (overrides = {}) => ({
+    displayName: "Custom Stream Mirror",
+    baseUrl: "https://media.example.org",
+    refererOrigin: "https://media.example.org",
+    role: "STREAM_MIRROR",
+    priority: 90,
+    enabled: true,
+    authHeaderName: "x-api-key",
+    secretKeyRef: "CUSTOM_FEED_KEY",
+    notes: "Licensed HTTPS feed",
+    updatedBy: "admin_uid_1",
+    updatedAt: new Date(Date.now() - 1000),
+    ...overrides,
+  });
+
+  // Public read allowed
+  await assertSucceeds(unauthDb.collection("content_sources").get());
+
+  // Non-admin write denied
+  await assertFails(
+    aliceDb.collection("content_sources").doc("src_custom").set(sourcePayload({ updatedBy: ALICE_UID }))
+  );
+
+  // Admin create succeeds
+  await assertSucceeds(
+    adminDb.collection("content_sources").doc("src_custom").set(sourcePayload())
+  );
+
+  // Reject insecure http:// URL
+  await assertFails(
+    adminDb.collection("content_sources").doc("src_insecure").set(
+      sourcePayload({ baseUrl: "http://insecure.example.org" })
+    )
+  );
+
+  // Reject invalid role enum
+  await assertFails(
+    adminDb.collection("content_sources").doc("src_bad_role").set(
+      sourcePayload({ role: "UNKNOWN_ROLE" })
+    )
+  );
+
+  // Reject whitespace / raw bearer token in secretKeyRef
+  await assertFails(
+    adminDb.collection("content_sources").doc("src_secret").set(
+      sourcePayload({ secretKeyRef: "Bearer secret_token_value" })
+    )
+  );
+
+  // Admin delete succeeds
+  await assertSucceeds(adminDb.collection("content_sources").doc("src_custom").delete());
+});

@@ -46,6 +46,8 @@ import com.example.data.admin.AdminAccess
 import com.example.data.admin.AdminAppConfig
 import com.example.data.admin.AdminRepository
 import com.example.data.admin.CatalogOverride
+import com.example.data.admin.ContentSourceConfig
+import com.example.data.admin.ContentSourceRegistry
 import com.example.data.admin.HomeAnnouncement
 import com.example.data.admin.ManagedUserRole
 import com.example.data.admin.MovieReview
@@ -63,6 +65,7 @@ import kotlinx.coroutines.launch
 
 private enum class AdminTab(val label: String) {
   OVERVIEW("Overview & Health"),
+  SOURCES("Sources"),
   CATALOG("Catalog & Import"),
   MERCHANDISING("Merchandising"),
   MODERATION("Users & Alerts"),
@@ -120,6 +123,10 @@ fun AdminConsoleScreen(
   var roles by remember { mutableStateOf<List<ManagedUserRole>>(emptyList()) }
   var announcements by remember { mutableStateOf<List<HomeAnnouncement>>(emptyList()) }
   var config by remember { mutableStateOf(AdminAppConfig(cacheBudgetMb = currentCacheBudgetMb)) }
+  var sources by remember { mutableStateOf(ContentSourceRegistry.sources.value) }
+  var sourceHealthMap by remember { mutableStateOf<Map<String, StreamHealthResult>>(emptyMap()) }
+  var probingSourceId by remember { mutableStateOf<String?>(null) }
+  var isSavingSource by remember { mutableStateOf(false) }
   var healthResults by remember { mutableStateOf<List<StreamHealthResult>>(emptyList()) }
   var isCheckingHealth by remember { mutableStateOf(false) }
   var importResults by remember { mutableStateOf<List<Movie>>(emptyList()) }
@@ -141,12 +148,14 @@ fun AdminConsoleScreen(
     val rolesDef = scope.async { adminRepo.loadUserRoles() }
     val annDef = scope.async { adminRepo.loadAnnouncements() }
     val cfgDef = scope.async { adminRepo.loadAdminAppConfig() }
+    val srcDef = scope.async { adminRepo.loadContentSources() }
     reports = reportsDef.await()
     bugReports = bugsDef.await()
     reviews = reviewsDef.await()
     overrides = overridesDef.await()
     roles = rolesDef.await()
     announcements = annDef.await()
+    sources = srcDef.await()
     config = cfgDef.await().copy(cacheBudgetMb = cfgDef.await().cacheBudgetMb.takeIf { it > 0 } ?: currentCacheBudgetMb)
   }
 
@@ -216,32 +225,11 @@ fun AdminConsoleScreen(
               onRunHealthCheck = {
                 scope.launch {
                   isCheckingHealth = true
-                  val avatarSid = "8906247916759695608"
-                  val avatarDp = "avatar-eSZ3G5P7g6"
-                  val checks =
-                    listOf(
-                      adminRepo.checkStreamUrlHealth(
-                        label = "123moviesfree Download API",
-                        url = "https://123moviesfree.club/wefeed-h5api-bff/subject/download?subjectId=$avatarSid&se=0&ep=0&detailPath=$avatarDp",
-                        referer = "https://123moviesfree.club/movies/$avatarDp",
-                      ),
-                      adminRepo.checkStreamUrlHealth(
-                        label = "h5-api Download API",
-                        url = "https://h5-api.aoneroom.com/wefeed-h5api-bff/subject/download?subjectId=$avatarSid&se=0&ep=0&detailPath=$avatarDp",
-                        referer = "https://h5-api.aoneroom.com/movies/$avatarDp",
-                      ),
-                      adminRepo.checkStreamUrlHealth(
-                        label = "netnaija.film Download API",
-                        url = "https://netnaija.film/wefeed-h5api-bff/subject/download?subjectId=$avatarSid&se=0&ep=0&detailPath=$avatarDp",
-                        referer = "https://netnaija.film/movies/$avatarDp",
-                      ),
-                      adminRepo.checkStreamUrlHealth(
-                        label = "movieboxhd.net Download API",
-                        url = "https://movieboxhd.net/wefeed-h5api-bff/subject/download?subjectId=$avatarSid&se=0&ep=0&detailPath=$avatarDp",
-                        referer = "https://movieboxhd.net/movies/$avatarDp",
-                      ),
-                    )
+                  val targets = ContentSourceRegistry.healthCheckTargets()
+                  val checks = targets.map { src -> adminRepo.probeSourceHealth(src) }
                   healthResults = checks
+                  sourceHealthMap =
+                    sourceHealthMap + targets.zip(checks).associate { (src, res) -> src.id to res }
                   isCheckingHealth = false
                 }
               },
@@ -259,6 +247,65 @@ fun AdminConsoleScreen(
               onClearCaches = {
                 onClearCaches()
                 cacheTick = System.currentTimeMillis()
+              },
+            )
+
+          AdminTab.SOURCES ->
+            AdminSourcesTab(
+              sources = sources,
+              sourceHealthMap = sourceHealthMap,
+              probingSourceId = probingSourceId,
+              isSaving = isSavingSource,
+              onSaveSource = { candidate ->
+                scope.launch {
+                  isSavingSource = true
+                  adminRepo.saveContentSource(candidate, currentUser?.uid.orEmpty())
+                    .onSuccess {
+                      sources = ContentSourceRegistry.sources.value
+                      onNotify("Saved source ${candidate.displayName}")
+                    }
+                    .onFailure { err -> onNotify(err.localizedMessage ?: "Failed to save source") }
+                  isSavingSource = false
+                }
+              },
+              onToggleSource = { source, enabled ->
+                scope.launch {
+                  isSavingSource = true
+                  adminRepo.saveContentSource(source.copy(enabled = enabled), currentUser?.uid.orEmpty())
+                    .onSuccess {
+                      sources = ContentSourceRegistry.sources.value
+                      onNotify("${source.displayName} ${if (enabled) "enabled" else "disabled"}")
+                    }
+                    .onFailure { err -> onNotify(err.localizedMessage ?: "Update failed") }
+                  isSavingSource = false
+                }
+              },
+              onDeleteOrResetSource = { source ->
+                scope.launch {
+                  isSavingSource = true
+                  adminRepo.deleteContentSource(source.id)
+                    .onSuccess {
+                      sources = ContentSourceRegistry.sources.value
+                      val verb = if (source.isBuiltIn) "Reset to default" else "Deleted"
+                      onNotify("$verb: ${source.displayName}")
+                    }
+                    .onFailure { err -> onNotify(err.localizedMessage ?: "Action failed") }
+                  isSavingSource = false
+                }
+              },
+              onProbeSource = { source ->
+                scope.launch {
+                  probingSourceId = source.id
+                  val res = adminRepo.probeSourceHealth(source)
+                  sourceHealthMap = sourceHealthMap + (source.id to res)
+                  probingSourceId = null
+                }
+              },
+              onRefreshSources = {
+                scope.launch {
+                  sources = adminRepo.loadContentSources()
+                  onNotify("Sources synced")
+                }
               },
             )
 

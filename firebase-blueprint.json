@@ -130,6 +130,28 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ContentSource": {
+      "title": "ContentSource",
+      "description": "Admin-managed non-secret catalog, mirror, metadata, or direct-feed source entry.",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string" },
+        "baseUrl": { "type": "string", "description": "Validated HTTPS endpoint base URL." },
+        "refererOrigin": { "type": "string", "description": "Optional HTTPS referer origin." },
+        "role": {
+          "type": "string",
+          "enum": ["WEB_MIRROR", "STREAM_MIRROR", "NATIVE_API", "METADATA_API", "DIRECT_STREAM"]
+        },
+        "priority": { "type": "integer", "description": "0-999 ordering priority." },
+        "enabled": { "type": "boolean" },
+        "authHeaderName": { "type": "string", "description": "Optional non-secret HTTP header name." },
+        "secretKeyRef": { "type": "string", "description": "Optional secret alias reference (never a raw key)." },
+        "notes": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["displayName", "baseUrl", "role", "priority", "enabled", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -144,6 +166,10 @@
     "/users/{userId}/library/{movieId}": {
       "schema": { "$ref": "#/entities/SavedMovieEntry" },
       "description": "Legacy user-scoped library path retained for backward-compatible migration into my_watchlist."
+    },
+    "/content_sources/{sourceId}": {
+      "schema": { "$ref": "#/entities/ContentSource" },
+      "description": "Admin-managed non-secret source registry overriding built-in defaults and adding custom HTTPS sources."
     }
   }
 }

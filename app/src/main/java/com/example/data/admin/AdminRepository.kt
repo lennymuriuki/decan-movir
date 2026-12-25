@@ -607,6 +607,117 @@ class AdminRepository(private val context: Context) {
       }
     }
 
+  suspend fun loadContentSources(): List<ContentSourceConfig> =
+    withContext(Dispatchers.IO) {
+      val db = db() ?: return@withContext ContentSourceRegistry.sources.value
+      val remote =
+        runCatching {
+          db.collection(COL_CONTENT_SOURCES)
+            .limit(100)
+            .get()
+            .await()
+            .documents
+            .mapNotNull { doc ->
+              val baseUrl = doc.getString("baseUrl").orEmpty().trim()
+              if (!UrlValidator.isSafeHttpsUrl(baseUrl)) return@mapNotNull null
+              val role = doc.getString("role").orEmpty().ifBlank { ContentSourceConfig.ROLE_STREAM_MIRROR }
+              if (role !in ContentSourceConfig.ALL_ROLES) return@mapNotNull null
+              ContentSourceConfig(
+                id = doc.id,
+                displayName = doc.getString("displayName").orEmpty().ifBlank { doc.id },
+                baseUrl = baseUrl,
+                refererOrigin = doc.getString("refererOrigin").orEmpty(),
+                role = role,
+                priority = (doc.getLong("priority") ?: 100L).toInt().coerceIn(0, 999),
+                enabled = doc.getBoolean("enabled") ?: true,
+                authHeaderName = doc.getString("authHeaderName").orEmpty(),
+                secretKeyRef = doc.getString("secretKeyRef").orEmpty(),
+                notes = doc.getString("notes").orEmpty(),
+                updatedAtMs = doc.getTimestamp("updatedAt")?.toDate()?.time ?: 0L,
+              )
+            }
+        }.getOrElse {
+          return@withContext ContentSourceRegistry.sources.value
+        }
+      ContentSourceRegistry.applyRemoteOverrides(remote)
+      ContentSourceRegistry.sources.value
+    }
+
+  suspend fun saveContentSource(
+    source: ContentSourceConfig,
+    adminUid: String,
+  ): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val db = db() ?: error("Database unavailable")
+        require(adminUid.isNotBlank()) { "Sign in as administrator to save sources." }
+        val validationError = ContentSourceRegistry.validate(source)
+        require(validationError == null) { validationError ?: "Invalid source configuration." }
+
+        val cleanId =
+          Movie.sanitizeId(
+            source.id.ifBlank {
+              "src_${source.displayName.lowercase(java.util.Locale.US).replace(Regex("[^a-z0-9]+"), "_").trim('_').take(28)}_${System.currentTimeMillis() % 10000}"
+            }
+          ).take(80)
+        require(cleanId.isNotBlank()) { "Invalid source ID." }
+
+        val cleanUrl = ContentSourceRegistry.normalizeBaseUrl(source.baseUrl)
+        val cleanReferer = source.refererOrigin.trim().trimEnd('/')
+        val payload =
+          mapOf(
+            "displayName" to source.displayName.trim().take(80),
+            "baseUrl" to cleanUrl.take(300),
+            "refererOrigin" to cleanReferer.take(300),
+            "role" to source.role,
+            "priority" to source.priority.coerceIn(0, 999),
+            "enabled" to source.enabled,
+            "authHeaderName" to source.authHeaderName.trim().take(64),
+            "secretKeyRef" to source.secretKeyRef.trim().take(48),
+            "notes" to source.notes.trim().take(300),
+            "updatedBy" to adminUid,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        db.collection(COL_CONTENT_SOURCES).document(cleanId).set(payload).await()
+        loadContentSources()
+        Unit
+      }
+    }
+
+  suspend fun deleteContentSource(sourceId: String): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val db = db() ?: error("Database unavailable")
+        val cleanId = Movie.sanitizeId(sourceId).take(80)
+        require(cleanId.isNotBlank()) { "Invalid source ID." }
+        db.collection(COL_CONTENT_SOURCES).document(cleanId).delete().await()
+        loadContentSources()
+        Unit
+      }
+    }
+
+  suspend fun probeSourceHealth(source: ContentSourceConfig): StreamHealthResult {
+    val cleanBase = ContentSourceRegistry.normalizeBaseUrl(source.baseUrl)
+    val avatarSid = "8906247916759695608"
+    val avatarDp = "avatar-eSZ3G5P7g6"
+    val (probeUrl, referer) =
+      when (source.role) {
+        ContentSourceConfig.ROLE_STREAM_MIRROR -> {
+          val refBase = source.refererOrigin.trim().trimEnd('/').ifBlank { cleanBase }
+          "$cleanBase/wefeed-h5api-bff/subject/download?subjectId=$avatarSid&se=0&ep=0&detailPath=$avatarDp" to
+            "$refBase/movies/$avatarDp"
+        }
+        ContentSourceConfig.ROLE_WEB_MIRROR -> {
+          val refBase = source.refererOrigin.trim().trimEnd('/').ifBlank { cleanBase }
+          "$cleanBase/wefeed-h5api-bff/subject/trending?page=1&perPage=1" to "$refBase/"
+        }
+        else -> {
+          cleanBase to source.refererOrigin.trim().trimEnd('/').ifBlank { "$cleanBase/" }
+        }
+      }
+    return checkStreamUrlHealth(label = source.displayName, url = probeUrl, referer = referer)
+  }
+
   companion object {
     const val COL_REVIEWS = "reviews"
     const val COL_REVIEW_LIKES = "review_likes"
@@ -614,6 +725,7 @@ class AdminRepository(private val context: Context) {
     const val COL_REPORTS = "stream_reports"
     const val COL_BUG_REPORTS = "bug_reports"
     const val COL_CATALOG_OVERRIDES = "catalog_overrides"
+    const val COL_CONTENT_SOURCES = "content_sources"
     const val COL_HOME_CONFIG = "home_config"
     const val DOC_APP_LIMITS = "app_limits"
     const val COL_ANNOUNCEMENTS = "announcements"

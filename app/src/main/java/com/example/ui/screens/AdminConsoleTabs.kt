@@ -225,7 +225,7 @@ fun AdminOverviewTab(
 }
 
 @Composable
-private fun AdminMetricCard(label: String, value: String, accent: Color, modifier: Modifier = Modifier) {
+internal fun AdminMetricCard(label: String, value: String, accent: Color, modifier: Modifier = Modifier) {
   Card(
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     shape = RoundedCornerShape(12.dp),
