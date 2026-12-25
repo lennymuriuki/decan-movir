@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -67,6 +69,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -103,10 +106,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.data.download.DownloadTaskInfo
@@ -139,7 +139,11 @@ import com.example.ui.components.PlayerSubtitlesSheet
 import com.example.ui.pip.PipSupport
 import com.example.ui.pip.PlayerPipController
 import com.example.ui.pip.rememberIsInPictureInPictureMode
+import com.example.ui.player.AudioBoostController
+import com.example.ui.player.PlayerFactoryHelper
+import com.example.util.NetworkStatus
 import com.example.util.UrlValidator
+import com.example.util.rememberNetworkStatus
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.async
@@ -153,6 +157,7 @@ private data class PlayerQueueEntry(
 )
 
 @OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MediaPlayerScreen(
   movieId: String,
@@ -303,6 +308,12 @@ fun MediaPlayerScreen(
       }
     }
   var showBatchDownloadSheet by remember { mutableStateOf(false) }
+  var showCustomUrlDialog by remember { mutableStateOf(false) }
+  var customUrlInput by remember { mutableStateOf("") }
+  var audioBoostMb by remember { mutableIntStateOf(0) }
+  var resumePromptMs by remember(activeMovieId, activeLocalPlayUri) { mutableStateOf<Long?>(null) }
+  val networkStatus = rememberNetworkStatus()
+  val audioBoostController = remember { AudioBoostController() }
 
   // Volume & brightness state
   var volume by remember {
@@ -343,6 +354,32 @@ fun MediaPlayerScreen(
       }
     mutableLongStateOf(savedResume)
   }
+  val localVideoPickerLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      if (uri == null) return@rememberLauncherForActivityResult
+      runCatching {
+        context.contentResolver.takePersistableUriPermission(
+          uri,
+          Intent.FLAG_GRANT_READ_URI_PERMISSION,
+        )
+      }
+      val displayName =
+        runCatching {
+          context.contentResolver.query(
+            uri,
+            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null,
+          )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull()?.substringBeforeLast('.')?.ifBlank { "Local Video" } ?: "Local Video"
+      activeLocalTitle = displayName
+      activeLocalPlayUri = uri.toString()
+      playerError = null
+      pendingSeekMs = 0L
+      resumePromptMs = null
+      onNotify("Playing local file: $displayName")
+    }
   var videoWidth by remember { mutableIntStateOf(16) }
   var videoHeight by remember { mutableIntStateOf(9) }
   var seekFeedbackText by remember { mutableStateOf<String?>(null) }
@@ -474,6 +511,7 @@ fun MediaPlayerScreen(
         }
       }
       runCatching {
+        audioBoostController.release()
         exoPlayer?.stop()
         exoPlayer?.release()
       }
@@ -979,17 +1017,21 @@ fun MediaPlayerScreen(
 
     val activeCookie = if (!activeLocalPlayUri.isNullOrBlank()) null else activeStream?.cookie
     val player =
-      com.example.ui.player.PlayerFactoryHelper.buildResilientExoPlayer(
+      PlayerFactoryHelper.buildResilientExoPlayer(
         context = context,
         headers = playbackHeaders,
         cookie = activeCookie,
         handleAudioFocus = true,
+        maxVideoHeight = PlayerFactoryHelper.computeMaxVideoHeight(appSettings.preferredQuality),
       )
 
     player.volume = if (isMuted) 0f else volume
     player.playbackParameters = PlaybackParameters(playbackSpeed)
     player.addListener(
       object : Player.Listener {
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+          audioBoostController.applyBoost(audioSessionId, audioBoostMb)
+        }
         override fun onVideoSizeChanged(videoSize: VideoSize) {
           if (videoSize.width > 0 && videoSize.height > 0) {
             videoWidth = videoSize.width
@@ -1010,9 +1052,16 @@ fun MediaPlayerScreen(
               val dur = player.duration.coerceAtLeast(0L)
               if (dur > 0L) durationMs = dur
               if (pendingSeekMs > 0L) {
-                player.seekTo(pendingSeekMs)
-                currentPositionMs = pendingSeekMs
-                pendingSeekMs = 0L
+                val withinResumeWindow =
+                  pendingSeekMs >= 60_000L && (dur <= 0L || pendingSeekMs < (dur * 0.95f).toLong())
+                if (withinResumeWindow) {
+                  resumePromptMs = pendingSeekMs
+                  pendingSeekMs = 0L
+                } else {
+                  player.seekTo(pendingSeekMs)
+                  currentPositionMs = pendingSeekMs
+                  pendingSeekMs = 0L
+                }
               }
             }
             Player.STATE_ENDED -> {
@@ -1096,6 +1145,12 @@ fun MediaPlayerScreen(
 
   LaunchedEffect(playbackSpeed) {
     exoPlayer?.playbackParameters = PlaybackParameters(playbackSpeed)
+  }
+
+  LaunchedEffect(audioBoostMb, exoPlayer) {
+    exoPlayer?.audioSessionId?.let { sessionId ->
+      audioBoostController.applyBoost(sessionId, audioBoostMb)
+    }
   }
 
   LaunchedEffect(exoPlayer, isPlaying) {
@@ -1439,6 +1494,60 @@ fun MediaPlayerScreen(
         }
       }
 
+      if (!isInPipMode && networkStatus == NetworkStatus.OFFLINE && activeLocalPlayUri.isNullOrBlank()) {
+        Surface(
+          color = Color(0xFFB45309).copy(alpha = 0.92f),
+          shape = MaterialTheme.shapes.small,
+          modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp).testTag("player_offline_banner"),
+        ) {
+          Text(
+            text = "Offline — switch to a local video or reconnect to stream",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = Color.White,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+          )
+        }
+      }
+
+      val promptPosMs = resumePromptMs
+      if (!isInPipMode && promptPosMs != null && playerError == null) {
+        Surface(
+          color = Color(0xFF141821).copy(alpha = 0.94f),
+          shape = MaterialTheme.shapes.medium,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+          modifier =
+            Modifier.align(Alignment.BottomCenter)
+              .padding(bottom = if (controlsVisible) 86.dp else 20.dp, start = 16.dp, end = 16.dp)
+              .testTag("resume_prompt_banner"),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Text(
+              text = "Resume from ${com.example.ui.components.formatPlaybackDuration(promptPosMs)}?",
+              style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+              color = Color.White,
+            )
+            FilledTonalButton(
+              onClick = {
+                seekTo(promptPosMs)
+                resumePromptMs = null
+              },
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("resume_prompt_yes"),
+            ) { Text("Resume") }
+            TextButton(
+              onClick = {
+                seekTo(0L)
+                resumePromptMs = null
+              },
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("resume_prompt_restart"),
+            ) { Text("Start Over", color = Color.White.copy(alpha = 0.85f)) }
+          }
+        }
+      }
+
       if (!isInPipMode && playerError != null) {
         Column(
           horizontalAlignment = Alignment.CenterHorizontally,
@@ -1451,7 +1560,10 @@ fun MediaPlayerScreen(
             color = Color.White,
             textAlign = TextAlign.Center,
           )
-          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
             val sid = movie?.subjectId.orEmpty()
             if (sid.isNotBlank()) {
               FilledTonalButton(
@@ -1471,6 +1583,34 @@ fun MediaPlayerScreen(
             if (streams.isNotEmpty()) {
               FilledTonalButton(onClick = { showSettingsSheet = true }) { Text("Switch Quality") }
             }
+            val trailerUrl = movie?.previewUrl?.takeIf { it.isNotBlank() && it != playbackUrl }
+            if (trailerUrl != null) {
+              FilledTonalButton(
+                onClick = {
+                  activeStream =
+                    MovieBoxStream(
+                      source = "Official Preview",
+                      format = "MP4",
+                      quality = "Preview",
+                      qualityValue = 0,
+                      resolutionTag = "Preview",
+                      url = trailerUrl,
+                      sizeMb = 0.0,
+                    )
+                  playerError = null
+                  onNotify("Playing official preview")
+                },
+                modifier = Modifier.testTag("player_error_play_preview"),
+              ) { Text("Play Preview") }
+            }
+            OutlinedButton(
+              onClick = { showCustomUrlDialog = true },
+              modifier = Modifier.testTag("player_error_open_url"),
+            ) { Text("Open URL") }
+            OutlinedButton(
+              onClick = { localVideoPickerLauncher.launch(arrayOf("video/*")) },
+              modifier = Modifier.testTag("player_error_local_file"),
+            ) { Text("Local File") }
             if (playbackUrl != null) {
               OutlinedButton(
                 onClick = {
@@ -1976,7 +2116,82 @@ fun MediaPlayerScreen(
       },
       onSelectZoomFill = { fill -> zoomFill = fill },
       onVolumeChange = { next -> applyVolume(next, syncSystemStream = true) },
+      audioBoostMb = audioBoostMb,
+      onAudioBoostChange = { next ->
+        audioBoostMb = next
+        exoPlayer?.audioSessionId?.let { sessionId ->
+          audioBoostController.applyBoost(sessionId, next)
+        }
+      },
+      onOpenCustomUrlClick = { showCustomUrlDialog = true },
+      onOpenLocalVideoClick = { localVideoPickerLauncher.launch(arrayOf("video/*")) },
       onDismiss = { showSettingsSheet = false },
+    )
+  }
+
+  if (showCustomUrlDialog) {
+    androidx.compose.material3.AlertDialog(
+      onDismissRequest = { showCustomUrlDialog = false },
+      title = { Text("Play Direct Stream URL") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = "Paste an HTTPS direct video link (MP4, HLS .m3u8, or DASH .mpd).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          androidx.compose.material3.OutlinedTextField(
+            value = customUrlInput,
+            onValueChange = { customUrlInput = it },
+            singleLine = true,
+            placeholder = { Text("https://example.com/video.m3u8") },
+            modifier = Modifier.fillMaxWidth().testTag("custom_stream_url_input"),
+          )
+        }
+      },
+      confirmButton = {
+        FilledTonalButton(
+          onClick = {
+            val cleaned = customUrlInput.trim()
+            if (!UrlValidator.isSafeHttpsUrl(cleaned)) {
+              onNotify("Enter a valid HTTPS stream URL")
+            } else {
+              val fmt =
+                when {
+                  cleaned.contains(".m3u8", ignoreCase = true) -> "HLS"
+                  cleaned.contains(".mpd", ignoreCase = true) -> "DASH"
+                  else -> "MP4"
+                }
+              activeLocalPlayUri = null
+              activeLocalTitle = null
+              val customStream =
+                MovieBoxStream(
+                  source = "Custom Stream",
+                  format = fmt,
+                  quality = fmt,
+                  qualityValue = 0,
+                  resolutionTag = fmt,
+                  url = cleaned,
+                  sizeMb = 0.0,
+                )
+              streams = listOf(customStream) + streams.filterNot { it.url == cleaned }
+              activeStream = customStream
+              playerError = null
+              pendingSeekMs = 0L
+              resumePromptMs = null
+              showCustomUrlDialog = false
+              onNotify("Loading custom $fmt stream…")
+            }
+          },
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("custom_stream_url_play"),
+        ) { Text("Play") }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { showCustomUrlDialog = false },
+          modifier = Modifier.minimumInteractiveComponentSize(),
+        ) { Text("Cancel") }
+      },
     )
   }
 

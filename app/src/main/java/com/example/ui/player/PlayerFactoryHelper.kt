@@ -1,20 +1,32 @@
 package com.example.ui.player
 
 import android.content.Context
+import android.media.audiofx.LoudnessEnhancer
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.example.DecanApplication
 import com.example.data.remote.moviebox.MovieBoxCrypto
 import com.example.util.AppCrashLogStore
+import java.io.InterruptedIOException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+import kotlin.math.min
+import okhttp3.OkHttpClient
 
 data class PlaybackErrorInfo(
   val userMessage: String,
@@ -22,10 +34,116 @@ data class PlaybackErrorInfo(
   val isRetryable: Boolean,
 )
 
+/**
+ * Exponential backoff retry policy for transient mobile network drops
+ * (SocketException, SocketTimeoutException, UnknownHostException, HTTP 429 / 5xx).
+ */
+@OptIn(UnstableApi::class)
+class ResilientLoadErrorHandlingPolicy(
+  private val maxRetries: Int = 4,
+  private val baseDelayMs: Long = 600L,
+  private val maxDelayMs: Long = 8_000L,
+) : DefaultLoadErrorHandlingPolicy(maxRetries) {
+
+  override fun getMinimumLoadableRetryCount(dataType: Int): Int = maxRetries
+
+  override fun getRetryDelayMsFor(
+    loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo,
+  ): Long {
+    val err = loadErrorInfo.exception
+    if (!isTransientFailure(err)) {
+      return C.TIME_UNSET
+    }
+    if (loadErrorInfo.errorCount > maxRetries) {
+      return C.TIME_UNSET
+    }
+    return computeBackoffDelayMs(loadErrorInfo.errorCount)
+  }
+
+  internal fun computeBackoffDelayMs(errorCount: Int): Long {
+    val shift = (errorCount - 1).coerceIn(0, 6)
+    return min(maxDelayMs, baseDelayMs * (1L shl shift))
+  }
+
+  internal fun isTransientFailure(throwable: Throwable): Boolean {
+    var cursor: Throwable? = throwable
+    var depth = 0
+    while (cursor != null && depth < 6) {
+      if (cursor is HttpDataSource.InvalidResponseCodeException) {
+        val code = cursor.responseCode
+        return code == 429 || code in 500..599
+      }
+      if (
+        cursor is SocketException ||
+          cursor is SocketTimeoutException ||
+          cursor is InterruptedIOException ||
+          cursor is UnknownHostException
+      ) {
+        return true
+      }
+      cursor = cursor.cause
+      depth++
+    }
+    return false
+  }
+}
+
+/**
+ * Safe wrapper around Android's LoudnessEnhancer for dialogue audio boost on quiet streams/files.
+ */
+class AudioBoostController {
+  private var enhancer: LoudnessEnhancer? = null
+  private var attachedSessionId: Int = C.AUDIO_SESSION_ID_UNSET
+
+  fun applyBoost(audioSessionId: Int, boostGainMb: Int) {
+    if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId <= 0) return
+    val clamped = boostGainMb.coerceIn(0, 1500)
+    runCatching {
+      if (attachedSessionId != audioSessionId) {
+        release()
+        enhancer = LoudnessEnhancer(audioSessionId)
+        attachedSessionId = audioSessionId
+      }
+      enhancer?.setTargetGain(clamped)
+      enhancer?.enabled = clamped > 0
+    }
+  }
+
+  fun release() {
+    runCatching {
+      enhancer?.enabled = false
+      enhancer?.release()
+    }
+    enhancer = null
+    attachedSessionId = C.AUDIO_SESSION_ID_UNSET
+  }
+}
+
 @OptIn(UnstableApi::class)
 object PlayerFactoryHelper {
-  private const val CONNECT_TIMEOUT_MS = 15_000
-  private const val READ_TIMEOUT_MS = 20_000
+  private const val CONNECT_TIMEOUT_SEC = 10L
+  private const val READ_TIMEOUT_SEC = 18L
+
+  /**
+   * Shared OkHttpClient reusing DecanApplication's bounded Dispatcher and ConnectionPool
+   * so ExoPlayer avoids spinning up duplicate socket pools on budget devices.
+   */
+  private val playerOkHttpClient: OkHttpClient by lazy {
+    DecanApplication.sharedHttpClient
+      .newBuilder()
+      .connectTimeout(CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+      .readTimeout(READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+      .followRedirects(true)
+      .followSslRedirects(true)
+      .retryOnConnectionFailure(true)
+      .build()
+  }
+
+  internal fun computeMaxVideoHeight(preferredQuality: Int): Int? =
+    when (preferredQuality) {
+      in 240..2160 -> preferredQuality
+      else -> null
+    }
 
   internal fun mergePlaybackHeaders(
     headers: Map<String, String>,
@@ -63,19 +181,30 @@ object PlayerFactoryHelper {
     headers: Map<String, String> = emptyMap(),
     cookie: String? = null,
     handleAudioFocus: Boolean = true,
+    maxVideoHeight: Int? = null,
   ): ExoPlayer {
     val appCtx = context.applicationContext
     val isLowRam = DecanApplication.isLowRamDevice(appCtx)
     val mergedHeaders = mergePlaybackHeaders(headers, cookie)
 
     val httpFactory =
-      DefaultHttpDataSource.Factory()
-        .setAllowCrossProtocolRedirects(true)
-        .setConnectTimeoutMs(CONNECT_TIMEOUT_MS)
-        .setReadTimeoutMs(READ_TIMEOUT_MS)
+      OkHttpDataSource.Factory(playerOkHttpClient)
         .setDefaultRequestProperties(mergedHeaders)
 
     val dataSourceFactory = DefaultDataSource.Factory(appCtx, httpFactory)
+
+    val mediaSourceFactory =
+      DefaultMediaSourceFactory(dataSourceFactory)
+        .setLoadErrorHandlingPolicy(ResilientLoadErrorHandlingPolicy())
+
+    val trackSelector =
+      DefaultTrackSelector(appCtx).apply {
+        val paramsBuilder = buildUponParameters()
+        if (maxVideoHeight != null && maxVideoHeight in 240..2160) {
+          paramsBuilder.setMaxVideoSize(Int.MAX_VALUE, maxVideoHeight)
+        }
+        setParameters(paramsBuilder)
+      }
 
     val renderersFactory =
       DefaultRenderersFactory(appCtx)
@@ -95,7 +224,8 @@ object PlayerFactoryHelper {
         .build()
 
     return ExoPlayer.Builder(appCtx, renderersFactory)
-      .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+      .setTrackSelector(trackSelector)
+      .setMediaSourceFactory(mediaSourceFactory)
       .setLoadControl(loadControl)
       .setAudioAttributes(audioAttrs, handleAudioFocus)
       .setHandleAudioBecomingNoisy(true)

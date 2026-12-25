@@ -73,6 +73,10 @@ fun PlayerSettingsSheet(
   onSelectSpeed: (Float) -> Unit,
   onSelectZoomFill: (Boolean) -> Unit,
   onVolumeChange: (Float) -> Unit,
+  audioBoostMb: Int = 0,
+  onAudioBoostChange: ((Int) -> Unit)? = null,
+  onOpenCustomUrlClick: (() -> Unit)? = null,
+  onOpenLocalVideoClick: (() -> Unit)? = null,
   onDismiss: () -> Unit,
 ) {
   ModalBottomSheet(
@@ -186,6 +190,75 @@ fun PlayerSettingsSheet(
             onClick = { onSelectZoomFill(true) },
             label = { Text("Zoom Fill") },
           )
+        }
+      }
+
+      if (onAudioBoostChange != null) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text("Dialogue Audio Boost", style = MaterialTheme.typography.titleSmall)
+            Text(
+              text = if (audioBoostMb <= 0) "Off" else "+${audioBoostMb / 100} dB",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+          Slider(
+            value = audioBoostMb.toFloat(),
+            onValueChange = { onAudioBoostChange(it.roundToInt().coerceIn(0, 1500)) },
+            valueRange = 0f..1500f,
+            steps = 14,
+            modifier = Modifier.testTag("audio_boost_slider"),
+          )
+        }
+      }
+
+      if (onOpenCustomUrlClick != null || onOpenLocalVideoClick != null) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("Play Another Source", style = MaterialTheme.typography.titleSmall)
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            if (onOpenCustomUrlClick != null) {
+              OutlinedButton(
+                onClick = {
+                  onDismiss()
+                  onOpenCustomUrlClick()
+                },
+                modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("settings_open_custom_url"),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.PlayArrow,
+                  contentDescription = null,
+                  modifier = Modifier.size(16.dp),
+                )
+                Text(" Stream URL", maxLines = 1, overflow = TextOverflow.Ellipsis)
+              }
+            }
+            if (onOpenLocalVideoClick != null) {
+              OutlinedButton(
+                onClick = {
+                  onDismiss()
+                  onOpenLocalVideoClick()
+                },
+                modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("settings_open_local_video"),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.FolderOpen,
+                  contentDescription = null,
+                  modifier = Modifier.size(16.dp),
+                )
+                Text(" Local File", maxLines = 1, overflow = TextOverflow.Ellipsis)
+              }
+            }
+          }
         }
       }
     }
@@ -339,10 +412,31 @@ fun PlayerSubtitlesSheet(
         if (onOffsetChange != null) {
           Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val offsetSecLabel = String.format(Locale.US, "%+.1fs", subtitleOffsetMs / 1000.0)
-            Text(
-              text = "Sync Offset ($offsetSecLabel)",
-              style = MaterialTheme.typography.labelLarge,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "Sync Offset",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              Text(
+                text = offsetSecLabel,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.primary,
+              )
+            }
+            Slider(
+              value = (subtitleOffsetMs.coerceIn(-5_000L, 5_000L) / 100f),
+              onValueChange = { steps ->
+                val snappedMs = (steps.roundToInt() * 100L).coerceIn(-5_000L, 5_000L)
+                onOffsetChange(snappedMs)
+              },
+              valueRange = -50f..50f,
+              steps = 99,
+              modifier = Modifier.fillMaxWidth().testTag("subtitle_offset_slider"),
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               FilterChip(

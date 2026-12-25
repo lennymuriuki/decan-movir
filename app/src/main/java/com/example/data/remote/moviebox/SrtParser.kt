@@ -10,18 +10,28 @@ data class SubtitleCue(
 )
 
 object SrtParser {
+  internal const val MAX_INPUT_CHARS = 2_000_000
+  internal const val MAX_CUES = 8_000
+
   private val TIMESTAMP_LINE =
     Regex("""(\d{1,2}:)?\d{1,2}:\d{2}[,.]\d{1,3}\s*-->\s*(\d{1,2}:)?\d{1,2}:\d{2}[,.]\d{1,3}""")
+  private val SCRIPT_OR_STYLE_BLOCK =
+    Regex("""<(script|style)[^>]*>.*?</\1>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
   private val HTML_TAG = Regex("""<[^>]+>""")
+  private val ASS_OVERRIDE_TAG = Regex("""\{\\[^}]*\}""")
 
   fun parse(rawContent: String): List<SubtitleCue> {
     if (rawContent.isBlank()) return emptyList()
-    val strippedBom = rawContent.removePrefix("\uFEFF").replace("\uFEFF", "")
+    val bounded =
+      if (rawContent.length > MAX_INPUT_CHARS) rawContent.substring(0, MAX_INPUT_CHARS)
+      else rawContent
+    val strippedBom = bounded.removePrefix("\uFEFF").replace("\uFEFF", "")
     val normalized = strippedBom.replace("\r\n", "\n").replace("\r", "\n").trim()
     val blocks = normalized.split(Regex("\n{2,}"))
-    val cues = ArrayList<SubtitleCue>(blocks.size)
+    val cues = ArrayList<SubtitleCue>(blocks.size.coerceAtMost(MAX_CUES))
 
     for (block in blocks) {
+      if (cues.size >= MAX_CUES) break
       val lines = block.lines().map { it.trim() }.filter { it.isNotEmpty() }
       if (lines.isEmpty()) continue
       val timeLineIdx = lines.indexOfFirst { TIMESTAMP_LINE.containsMatchIn(it) }
@@ -36,7 +46,11 @@ object SrtParser {
       val captionText =
         lines
           .drop(timeLineIdx + 1)
-          .joinToString("\n") { line -> HTML_TAG.replace(line, "").trim() }
+          .joinToString("\n") { line ->
+            val noScripts = SCRIPT_OR_STYLE_BLOCK.replace(line, "")
+            val noAss = ASS_OVERRIDE_TAG.replace(noScripts, "")
+            HTML_TAG.replace(noAss, "").replace("\\N", "\n").replace("\\n", "\n").trim()
+          }
           .trim()
       if (captionText.isNotEmpty()) {
         cues.add(SubtitleCue(startMs = startMs, endMs = endMs, text = captionText))
